@@ -1,0 +1,13 @@
+.git
+.venv
+legacy
+__pycache__
+.pytest_cache
+tmp
+Dataset
+data/processed
+data/huggingface
+outputs
+resultados
+*.pt
+*.pth

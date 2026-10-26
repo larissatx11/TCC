@@ -1,0 +1,25 @@
+.venv/
+legacy/.venv_python311_broken/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Dados e artefatos locais
+Dataset/
+data/processed/
+data/splits/
+data/huggingface/
+outputs/
+resultados/
+resultados-PC-Bruno/
+legacy/outputs/
+*.pt
+*.pth
+.env
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Temporarios
+tmp/

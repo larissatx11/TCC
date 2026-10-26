@@ -1,0 +1,28 @@
+# Deep learning. No Docker, estas versões são instaladas pelo índice CUDA 12.9.
+# Manter os números aqui também documenta exatamente o ambiente experimental.
+torch==2.8.0
+torchvision==0.23.0
+timm>=1.0,<2
+huggingface-hub>=0.23,<2
+
+# Dados e imagens
+numpy>=1.26,<3
+pandas>=2.2,<3
+Pillow>=10,<13
+# A variante headless contém o processamento de imagens sem carregar as
+# bibliotecas de janelas gráficas, que não são usadas pelo JupyterLab.
+opencv-python-headless>=4.9,<5
+PyYAML>=6,<7
+
+# Métricas e análise estatística
+scipy>=1.12,<2
+
+# Notebooks e gráficos
+jupyterlab>=4,<5
+ipykernel>=6,<7
+ipywidgets>=8,<9
+tqdm>=4.66,<5
+matplotlib>=3.8,<4
+
+# Testes do projeto
+pytest>=8,<9
