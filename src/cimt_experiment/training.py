@@ -144,10 +144,8 @@ def _loader(
         num_workers=workers,
         pin_memory=torch.cuda.is_available(),
         persistent_workers=workers > 0,
-        # O pipeline com duas GPUs abre dois processos de treinamento. Dentro
-        # deles, usar o ``fork`` padrão do Linux depois que CUDA já foi
-        # inicializada pode provocar falhas nativas sem traceback (SIGSEGV).
-        # ``spawn`` inicia workers limpos e mantém Dataset/transforms isolados.
+        # ``spawn`` evita herdar o contexto CUDA do processo do Jupyter e
+        # mantém Dataset e transformações isolados nos workers.
         multiprocessing_context="spawn" if workers > 0 else None,
     )
 
@@ -360,7 +358,6 @@ def run_experiments(
     force_new_run: bool = False,
     reuse_completed_run: bool = False,
     show_epoch_progress: bool = True,
-    progress_event_logger: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
     """Executa modelos x estrategias x folds e persiste cada resultado.
 
@@ -378,11 +375,9 @@ def run_experiments(
     - ``fold``: mostra somente início/fim de cada fold (bom para o experimento completo);
     - ``silent``: não imprime progresso.
 
-    ``show_epoch_progress`` exibe no Jupyter uma barra para as épocas da
-    combinação atual. Ela é independente do nível de log e pode ser desligada
-    em ambientes que não renderizam widgets. ``progress_event_logger`` permite
-    que um processo externo envie épocas e progresso dos lotes para uma barra
-    pertencente ao notebook principal, como ocorre no modo com duas GPUs.
+    ``show_epoch_progress`` exibe no Jupyter uma barra para as épocas e o
+    progresso dos lotes da combinação atual. Ela é independente do nível de
+    log e pode ser desligada em ambientes que não renderizam widgets.
     """
     if log_level not in {"epoch", "trial", "fold", "silent"}:
         raise ValueError("log_level deve ser: epoch, trial, fold ou silent.")
@@ -543,19 +538,6 @@ def run_experiments(
                 # barras por fold; durante o treino ela continua visível.
                 epoch_progress = None
                 epochs_executed = 0
-                if progress_event_logger is not None:
-                    progress_event_logger(
-                        {
-                            "event": "trial_start",
-                            "model_tag": tag,
-                            "strategy": strategy,
-                            "repeat": split["repeat"] + 1,
-                            "fold": split["fold"] + 1,
-                            "grid_index": grid_index + 1,
-                            "grid_total": len(candidates),
-                            "max_epochs": config["training"]["max_epochs"],
-                        }
-                    )
                 if show_epoch_progress and log_level != "silent":
                     epoch_progress = tqdm(
                         total=config["training"]["max_epochs"],
@@ -577,26 +559,8 @@ def run_experiments(
                 ) -> None:
                     nonlocal epochs_executed
                     epochs_executed = epoch
-                    if progress_event_logger is not None:
-                        progress_event_logger(
-                            {
-                                "event": "epoch",
-                                "model_tag": tag,
-                                "strategy": strategy,
-                                "repeat": split["repeat"] + 1,
-                                "fold": split["fold"] + 1,
-                                "grid_index": grid_index + 1,
-                                "grid_total": len(candidates),
-                                "epoch": epoch,
-                                "max_epochs": config["training"]["max_epochs"],
-                                "train_loss": train_loss,
-                                "validation_loss": validation_loss,
-                                "validation_auc": validation_auc,
-                                "improved": improved,
-                            }
-                        )
                     if epoch_progress is not None:
-                        epoch_progress.update(1)
+                        epoch_progress.update(max(0.0, epoch - epoch_progress.n))
                         epoch_progress.set_postfix(
                             treino=f"{train_loss:.4f}",
                             val=f"{validation_loss:.4f}",
@@ -611,23 +575,20 @@ def run_experiments(
                     batch_index: int,
                     batch_total: int,
                 ) -> None:
-                    """Envia progresso dentro da época ao notebook principal."""
-                    if progress_event_logger is not None:
-                        progress_event_logger(
-                            {
-                                "event": "batch",
-                                "model_tag": tag,
-                                "strategy": strategy,
-                                "repeat": split["repeat"] + 1,
-                                "fold": split["fold"] + 1,
-                                "grid_index": grid_index + 1,
-                                "grid_total": len(candidates),
-                                "epoch": epoch,
-                                "max_epochs": config["training"]["max_epochs"],
-                                "phase": phase,
-                                "batch_index": batch_index,
-                                "batch_total": batch_total,
-                            }
+                    """Atualiza a barra dentro da época sem criar outro processo."""
+                    if epoch_progress is not None:
+                        fraction = batch_index / batch_total
+                        phase_fraction = (
+                            0.5 * fraction
+                            if phase == "treino"
+                            else 0.5 + 0.5 * fraction
+                        )
+                        target = (epoch - 1) + phase_fraction
+                        epoch_progress.update(max(0.0, target - epoch_progress.n))
+                        epoch_progress.set_postfix(
+                            fase=phase,
+                            lote=f"{batch_index}/{batch_total}",
+                            refresh=True,
                         )
 
                 try:
@@ -641,28 +602,10 @@ def run_experiments(
                         hyperparameters,
                         device,
                         trial_seed,
-                        show_epoch
-                        if (
-                            (show_epoch_progress and log_level != "silent")
-                            or progress_event_logger is not None
-                        )
-                        else None,
-                        show_batch if progress_event_logger is not None else None,
+                        show_epoch if epoch_progress is not None else None,
+                        show_batch if epoch_progress is not None else None,
                     )
                 finally:
-                    if progress_event_logger is not None and epochs_executed:
-                        progress_event_logger(
-                            {
-                                "event": "trial_end",
-                                "model_tag": tag,
-                                "strategy": strategy,
-                                "repeat": split["repeat"] + 1,
-                                "fold": split["fold"] + 1,
-                                "grid_index": grid_index + 1,
-                                "grid_total": len(candidates),
-                                "epochs_executed": epochs_executed,
-                            }
-                        )
                     if epoch_progress is not None:
                         # Early stopping pode encerrar antes de max_epochs. Nesse
                         # caso ajustamos o total ao que realmente foi executado,

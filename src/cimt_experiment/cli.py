@@ -60,12 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument(
         "--no-epoch-progress",
         action="store_true",
-        help="Desativa tqdm; útil quando duas GPUs escrevem logs simultaneamente.",
-    )
-    train.add_argument(
-        "--emit-progress-events",
-        action="store_true",
-        help=argparse.SUPPRESS,
+        help="Desativa a barra tqdm de épocas e lotes.",
     )
     statistics = commands.add_parser("statistics")
     statistics.add_argument("run_ids", nargs="+")
@@ -124,12 +119,6 @@ def main() -> None:
             config = select_preprocessing_pipeline(config, arguments.preprocessing)
         selected_models = arguments.models or [item["tag"] for item in config["models"]]
 
-        # Protocolo interno usado pelo notebook de duas GPUs. O marcador permite
-        # separar eventos de época das mensagens normais sem criar arquivos de log.
-        def progress_event_logger(payload: dict) -> None:
-            print("__CIMT_PROGRESS__" + json.dumps(payload, ensure_ascii=False), flush=True)
-
-        event_logger = progress_event_logger if arguments.emit_progress_events else None
         if arguments.separate_model_runs:
             run_ids: dict[str, str] = {}
             for tag in selected_models:
@@ -148,7 +137,6 @@ def main() -> None:
                     force_new_run=arguments.force_new_run,
                     reuse_completed_run=arguments.reuse_completed_run,
                     show_epoch_progress=not arguments.no_epoch_progress,
-                    progress_event_logger=event_logger,
                 )
             print(json.dumps({"execucoes_por_arquitetura": run_ids}, ensure_ascii=False))
         else:
@@ -162,7 +150,6 @@ def main() -> None:
                 force_new_run=arguments.force_new_run,
                 reuse_completed_run=arguments.reuse_completed_run,
                 show_epoch_progress=not arguments.no_epoch_progress,
-                progress_event_logger=event_logger,
             )
             print(f"Execucao concluida: {run_id}")
         return

@@ -146,16 +146,15 @@ fica adiado para uma execução isolada posterior, evitando que o foundation mod
 estabilidade desta etapa. Cada backbone é executado e armazenado separadamente; ao reabrir o
 notebook, modelos já concluídos são ignorados e o modelo interrompido continua automaticamente.
 
-Quando duas GPUs estão disponíveis, o notebook `03` inicia dois processos independentes. A
-GPU 0 percorre ResNet, DenseNet, MobileNet e EfficientNet; a GPU 1 percorre ViT e Swin. Isso
-paraleliza famílias sem dividir um batch entre placas e, portanto, não muda os hiperparâmetros
-nem a metodologia. O índice `runs.csv` possui proteção contra escritas simultâneas. O notebook
-mantém uma barra de épocas independente para cada GPU. Em uma máquina com apenas uma GPU,
-ajuste `FILAS_GPU` para conter somente a chave 0.
+O notebook `03` usa apenas uma GPU e executa as arquiteturas sequencialmente. Na máquina com
+duas placas ele prefere `cuda:1`, deixando a GPU que dirige o monitor e o AnyDesk livre; em uma
+máquina com uma placa usa automaticamente `cuda:0`. Não há threads nem subprocessos para
+dividir modelos entre GPUs. As pastas continuam separadas por arquitetura, e a barra mostra o
+avanço das épocas e dos lotes do treinamento atual.
 
-Após os travamentos observados com subprocessos do DataLoader, `training.num_workers: 0` é a
-configuração estável desta execução: cada processo de treinamento carrega seus próprios dados
-sem criar workers filhos. Um valor maior só deve ser retomado depois de um piloto monitorado.
+`training.num_workers: 4` permite carregar e transformar imagens em paralelo dentro desse único
+treinamento. Se um ambiente específico apresentar problema com multiprocessing, reduza para 2
+ou 0 sem alterar a metodologia experimental.
 
 ## Ativar o RETFound
 

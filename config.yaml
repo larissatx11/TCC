@@ -55,11 +55,10 @@ augmentation:
 training:
   max_epochs: 60
   early_stopping_patience: 7
-  # Nesta máquina, workers multiprocessing deixaram processos zumbis e
-  # bloquearam o primeiro lote. Zero faz a leitura no próprio processo de
-  # treinamento e é a configuração mais estável para as duas filas simultâneas.
-  # Só aumente novamente após um piloto curto e monitorado.
-  num_workers: 0
+  # Um único treinamento usa quatro processos para carregar e transformar
+  # imagens enquanto a GPU trabalha. Reduza para 2 ou 0 se houver problema
+  # específico com multiprocessing no ambiente em que o contêiner for usado.
+  num_workers: 4
   focal_gamma: 2.0
   focal_alpha: [0.71, 0.29]
   optimizer: adamw

@@ -18,11 +18,10 @@ import yaml
 class _CrossProcessLock:
     """Lock pequeno, sem dependências, para o índice compartilhado de execuções.
 
-    No pipeline com duas GPUs há dois processos de treinamento. Cada arquitetura
-    possui seus próprios CSVs, mas ambos atualizam ``runs.csv``. O lock usa
-    ``flock`` no Linux do contêiner e ``msvcrt`` quando o projeto é aberto no
-    Windows. O ``RLock`` permite que métodos do armazenamento chamem outros
-    métodos protegidos no mesmo processo sem provocar deadlock.
+    O lock evita corrupção caso duas sessões tentem atualizar ``runs.csv`` ao
+    mesmo tempo. Usa ``flock`` no Linux do contêiner e ``msvcrt`` quando o
+    projeto é aberto no Windows. O ``RLock`` permite que métodos protegidos
+    chamem outros métodos protegidos no mesmo processo sem deadlock.
     """
 
     def __init__(self, path: Path) -> None:
