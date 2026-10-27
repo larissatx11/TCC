@@ -74,8 +74,9 @@ driver, Docker/WSL 2 e GPU; não no código do experimento.
 2. `01_dados_e_preprocessamento.ipynb` — confere a GPU, os dados, o pipeline C e os splits;
 3. `00_comparacao_mlps.ipynb` — seleciona a MLP classificadora e o ramo demográfico;
 4. `02_piloto_uma_rede.ipynb` — testa uma rede com logs por época;
-5. `03_pipeline_completo.ipynb` — executa a metodologia completa do TCC;
-6. `04_resultados.ipynb` — lê os CSVs e faz a análise estatística.
+5. `02b_teste_ddp_duas_gpus.ipynb` — valida CUDA, NCCL e sincronização nas duas GPUs;
+6. `03_pipeline_completo.ipynb` — executa a metodologia completa do TCC;
+7. `04_resultados.ipynb` — lê os CSVs e faz a análise estatística.
 
 ## Estrutura usada
 
@@ -87,6 +88,8 @@ src/cimt_experiment/  funções auxiliares importadas pelos notebooks
 data/processed/       imagens pré-processadas em disco
 data/splits/          divisões reproduzíveis das 3 repetições × 10 folds
 resultados/results/    resultados em CSV, organizados por arquitetura
+resultados/monitoring/ histórico opcional de GPU/RAM quando habilitado
+resultados/ddp_logs/   stdout e stderr separados de cada rank do torchrun
 resultados/checkpoints checkpoints opcionais; a pasta só existe se forem ativados
 legacy/               versão antiga, mantida apenas para consulta
 ```
@@ -121,7 +124,8 @@ resultados/results/<arquitetura>/<data_e_experimento>/
 O `trials.csv` registra preparação, treino, validação, duração total e pico de memória de cada
 combinação da grade. O `fold_metrics.csv` registra a duração da busca completa, os tempos da
 combinação vencedora, avaliação do teste, pacientes por segundo, dispositivo, precisão
-computacional, tamanho da imagem, workers, tamanhos dos conjuntos e quantidade de parâmetros.
+computacional, tamanho da imagem, workers, tamanhos dos conjuntos, quantidade de parâmetros,
+versões PyTorch/CUDA/cuDNN/NCCL e os arquivos de log/monitor correspondentes.
 O tempo de teste inclui carregamento dos lotes e cálculo das métricas; a latência isolada para a
 aplicação continua sendo medida pelo benchmark de inferência do notebook `04`.
 As seleções preliminares das MLPs ficam separadas em
@@ -146,15 +150,77 @@ fica adiado para uma execução isolada posterior, evitando que o foundation mod
 estabilidade desta etapa. Cada backbone é executado e armazenado separadamente; ao reabrir o
 notebook, modelos já concluídos são ignorados e o modelo interrompido continua automaticamente.
 
-O notebook `03` usa apenas uma GPU e executa as arquiteturas sequencialmente. Na máquina com
-duas placas ele prefere `cuda:1`, deixando a GPU que dirige o monitor e o AnyDesk livre; em uma
-máquina com uma placa usa automaticamente `cuda:0`. Não há threads nem subprocessos para
-dividir modelos entre GPUs. As pastas continuam separadas por arquitetura, e a barra mostra o
-avanço das épocas e dos lotes do treinamento atual.
+### Duas GPUs com DDP
 
-`training.num_workers: 4` permite carregar e transformar imagens em paralelo dentro desse único
-treinamento. Se um ambiente específico apresentar problema com multiprocessing, reduza para 2
-ou 0 sem alterar a metodologia experimental.
+O notebook `03` usa `torchrun` e `DistributedDataParallel` (DDP): existem dois processos, cada
+um controla uma RTX 3090, recebe uma parte diferente do batch e sincroniza os gradientes a cada
+passo. Isso é diferente da versão anterior, que executava dois modelos independentes ao mesmo
+tempo. Os modelos continuam sequenciais e os resultados permanecem em uma pasta por arquitetura.
+
+O valor de `batch_size` da grade é **global**. Com duas GPUs, batch 8 significa 4 pacientes por
+GPU e batch 16 significa 8 por GPU. Preservar o batch global evita mudar silenciosamente a
+otimização em relação ao experimento de uma GPU. O treino usa `DistributedSampler` e chama
+`set_epoch`; validação e teste usam shards sem preenchimento, portanto nenhum paciente é duplicado
+no cálculo das métricas. Apenas o rank 0 escreve CSVs e checkpoints.
+
+O projeto mantém `SyncBatchNorm` desativado. Nesse ambiente, o coletivo nativo dessa camada
+causou um `SIGSEGV` após várias épocas, sem registro de Xid, OOM ou falha PCIe no kernel. As CNNs
+usam BatchNorm normal durante o treino e, antes de cada validação e teste, o código transmite os
+buffers acumulados do rank 0 para os demais ranks. Assim, early stopping, métricas e estado salvo
+usam exatamente as mesmas médias e variâncias nas duas GPUs. Isso não interfere na sincronização
+dos gradientes feita pelo DDP. `broadcast_buffers` também permanece desativado: transmitir esses
+mesmos buffers automaticamente antes de cada forward seria redundante e apresentou instabilidade
+com o backbone compartilhado entre OD e OE. A opção usada fica registrada em `fold_metrics.csv`.
+
+Antes da execução completa, mantenha `MODO_PILOTO_DDP = True`: o notebook testa ResNet50 com
+1 fold, 1 combinação e 20 épocas. Esse teste mais longo é intencional, pois a falha anterior do
+SyncBatchNorm só apareceu depois de várias épocas. Depois de confirmar que as duas GPUs avançam e
+que os arquivos foram gravados, troque para `False`. O experimento completo continua
+automaticamente após uma interrupção, pulando folds finalizados. Antes do piloto, encerre kernels
+de outros notebooks que estejam usando CUDA; não execute outro treinamento em paralelo ao DDP.
+
+Antes até desse piloto com dados reais, execute `02b_teste_ddp_duas_gpus.ipynb`. Ele usa uma rede
+e dados artificiais, leva poucos segundos e confirma que NCCL, `DistributedSampler`, all-reduce e
+as duas réplicas funcionam. O teste não baixa pesos nem altera os CSVs científicos.
+
+O launcher usa `--max-restarts=0` intencionalmente. Diferentemente do exemplo de tolerância a
+falhas do PyTorch, o projeto não salva modelo e otimizador a cada época: uma interrupção refaz
+somente o fold que estava incompleto e preserva os folds terminados. Um reinício automático poderia
+repetir imediatamente uma falha de driver ou hardware; por isso ele exige uma nova execução da
+célula depois que a causa for conferida.
+
+`training.num_workers: 4` é dividido em 2 workers por rank. Esse valor é deliberadamente
+conservador para o primeiro piloto. Se o monitor mostrar GPUs esperando dados, teste 8 (4 por
+rank) e mantenha o que reduzir o tempo por época; aumentar workers indefinidamente pode piorar
+I/O, consumir mais RAM e não aumenta a capacidade computacional das GPUs.
+
+O launcher ativa o watchdog e o flight recorder do NCCL. Se uma comunicação coletiva parar de
+responder, o processo é abortado em vez de ficar preso indefinidamente. `Ctrl+C` na célula encerra
+o grupo completo. Os logs completos de cada rank ficam em `resultados/ddp_logs/`.
+
+O coletor de `resultados/monitoring/` não é uma tela e não é necessário para o DDP: é somente um
+processo leve que grava um histórico em CSV. Ele fica desativado por padrão em
+`monitoring.enabled: false`. Para acompanhamento ao vivo, o terminal com `watch -n 1 nvidia-smi`
+é suficiente. Ative o coletor apenas se quiser preservar uso, memória, temperatura, potência,
+clocks, RAM e swap para analisar depois de uma falha.
+
+Durante o treino, uma conferência rápida em outro terminal é:
+
+```bash
+watch -n 1 nvidia-smi
+```
+
+Se ocorrer um travamento total e for necessário reiniciar a máquina, o CSV mostrará o estado até
+a última coleta. Depois do reboot, procure erros do kernel/driver do boot anterior:
+
+```bash
+sudo journalctl -k -b -1 | grep -Ei 'NVRM|Xid|oom|segfault|watchdog|pcie'
+```
+
+Um travamento completo do sistema pode ocorrer abaixo do processo Python (driver, PCIe, fonte,
+temperatura ou kernel); por isso nenhum `try/except` garante recuperação. O tratamento implementado
+cobre exceções Python, timeouts/desincronizações NCCL e interrupções normais, preservando os folds
+já concluídos e os diagnósticos disponíveis.
 
 ## Ativar o RETFound
 

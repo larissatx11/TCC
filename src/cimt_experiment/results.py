@@ -113,10 +113,25 @@ FOLD_FIELDS = [
     "fold_index",
     "device",
     "device_name",
+    "distributed",
+    "distributed_backend",
+    "world_size",
+    "global_batch_size",
+    "batch_size_per_device",
+    "workers_per_rank",
+    "sync_batchnorm",
+    "ddp_broadcast_buffers",
+    "torch_version",
+    "cuda_runtime_version",
+    "cudnn_version",
+    "nccl_version",
+    "monitoring_file",
+    "ddp_log_directory",
     "compute_precision",
     "image_size",
     "num_workers",
     "train_patients",
+    "training_sampler_padding",
     "validation_patients",
     "test_patients",
     "selected_learning_rate",
@@ -294,22 +309,32 @@ class CsvResultStore:
         }
 
     def clear_trials_for_fold(self, run_id: str, identity: dict[str, Any]) -> None:
-        """Remove tentativas incompletas antes de refazer somente aquele fold."""
-        path = self.run_directory(run_id) / "trials.csv"
-        rows = _read_csv(path)
-        if not rows:
-            return
-        kept = [
-            row
-            for row in rows
-            if not (
-                row["model_tag"] == identity["model_tag"]
-                and row["strategy"] == identity["strategy"]
-                and int(row["repeat_index"]) == identity["repeat"]
-                and int(row["fold_index"]) == identity["fold"]
-            )
-        ]
-        _write_csv(path, TRIAL_FIELDS, kept)
+        """Limpa artefatos parciais antes de refazer somente aquele fold.
+
+        ``fold_metrics.csv`` é o marcador de commit e só é escrito por último.
+        Portanto, este método é chamado apenas quando o fold não foi concluído;
+        também remove predições que possam ter sido escritas antes de uma falha.
+        """
+
+        def belongs_to_fold(row: dict[str, str]) -> bool:
+            try:
+                return (
+                    row.get("model_tag") == identity["model_tag"]
+                    and row.get("strategy") == identity["strategy"]
+                    and int(row.get("repeat_index", -1)) == identity["repeat"]
+                    and int(row.get("fold_index", -1)) == identity["fold"]
+                )
+            except (TypeError, ValueError):
+                return False
+
+        for filename, fields in (
+            ("trials.csv", TRIAL_FIELDS),
+            ("test_predictions.csv", PREDICTION_FIELDS),
+        ):
+            path = self.run_directory(run_id) / filename
+            rows = _read_csv(path)
+            if rows:
+                _write_csv(path, fields, [row for row in rows if not belongs_to_fold(row)])
 
     def finish_run(self, run_id: str, status: str = "completed") -> None:
         with self._index_lock.acquire():
@@ -365,15 +390,17 @@ class CsvResultStore:
             "repeat_index": identity["repeat"],
             "fold_index": identity["fold"],
         }
-        _append_csv(
-            self.run_directory(run_id) / "fold_metrics.csv",
-            FOLD_FIELDS,
-            {**common, **metrics, "checkpoint_path": checkpoint_path},
-        )
+        # Predições vêm primeiro. A métrica do fold é gravada por último e
+        # funciona como marcador de conclusão para uma retomada sem duplicatas.
         _append_many_csv(
             self.run_directory(run_id) / "test_predictions.csv",
             PREDICTION_FIELDS,
             [{**common, **prediction} for prediction in predictions],
+        )
+        _append_csv(
+            self.run_directory(run_id) / "fold_metrics.csv",
+            FOLD_FIELDS,
+            {**common, **metrics, "checkpoint_path": checkpoint_path},
         )
 
     def list_runs(self) -> list[dict[str, str]]:

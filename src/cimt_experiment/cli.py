@@ -15,8 +15,13 @@ from .data import load_records, validate_records
 from .preprocessing import preprocess_dataset, preprocessing_settings
 from .results import CsvResultStore
 from .splits import create_repeated_splits, save_splits, validate_splits
-from .statistics import compare_configurations
-from .training import run_experiments, train_final_model
+from .training import (
+    hyperparameter_grid,
+    initialize_distributed,
+    run_experiments,
+    shutdown_distributed,
+    train_final_model,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +66,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-epoch-progress",
         action="store_true",
         help="Desativa a barra tqdm de épocas e lotes.",
+    )
+    train.add_argument(
+        "--max-splits",
+        type=int,
+        help="Limita os folds somente para um piloto; omita no experimento final.",
+    )
+    train.add_argument(
+        "--max-epochs",
+        type=int,
+        help="Sobrescreve as épocas máximas somente para um piloto.",
+    )
+    train.add_argument(
+        "--grid-limit",
+        type=int,
+        help="Usa as primeiras N combinações da grade somente para um piloto.",
     )
     statistics = commands.add_parser("statistics")
     statistics.add_argument("run_ids", nargs="+")
@@ -117,43 +137,86 @@ def main() -> None:
     if arguments.command == "train":
         if arguments.preprocessing:
             config = select_preprocessing_pipeline(config, arguments.preprocessing)
+        if arguments.max_epochs is not None:
+            if arguments.max_epochs < 1:
+                raise ValueError("--max-epochs deve ser maior ou igual a 1.")
+            config["training"]["max_epochs"] = arguments.max_epochs
+        grid = hyperparameter_grid(config)
+        if arguments.grid_limit is not None:
+            if arguments.grid_limit < 1:
+                raise ValueError("--grid-limit deve ser maior ou igual a 1.")
+            grid = grid[: arguments.grid_limit]
         selected_models = arguments.models or [item["tag"] for item in config["models"]]
-
-        if arguments.separate_model_runs:
-            run_ids: dict[str, str] = {}
-            for tag in selected_models:
-                model_config = deepcopy(config)
-                model_config["experiment"]["name"] = f"pipeline_tcc_{tag}"
-                model_config["experiment"]["description"] = (
-                    f"{tag}: duas estratégias e 3x10 folds"
+        distributed = initialize_distributed(config)
+        try:
+            if distributed.enabled and arguments.device:
+                raise ValueError(
+                    "Não use --device com torchrun; LOCAL_RANK seleciona uma GPU por processo."
                 )
-                run_ids[tag] = run_experiments(
-                    config=model_config,
+            if arguments.separate_model_runs:
+                run_ids: dict[str, str] = {}
+                for tag in selected_models:
+                    model_config = deepcopy(config)
+                    model_config["experiment"]["name"] = f"pipeline_tcc_{tag}"
+                    escopo = (
+                        "3x10 folds e grade completa"
+                        if arguments.max_splits is None and arguments.grid_limit is None
+                        else (
+                            f"piloto com {arguments.max_splits or 'todos os'} fold(s), "
+                            f"{len(grid)} combinação(ões) e "
+                            f"{config['training']['max_epochs']} época(s) máximas"
+                        )
+                    )
+                    model_config["experiment"]["description"] = (
+                        f"{tag}: {len(arguments.strategies or config['fine_tuning_strategies'])} "
+                        f"estratégia(s), {escopo}"
+                    )
+                    run_ids[tag] = run_experiments(
+                        config=model_config,
+                        records=records,
+                        model_tags=[tag],
+                        strategies=arguments.strategies,
+                        device_name=arguments.device,
+                        max_splits=arguments.max_splits,
+                        grid=grid,
+                        log_level=arguments.log_level,
+                        force_new_run=arguments.force_new_run,
+                        reuse_completed_run=arguments.reuse_completed_run,
+                        show_epoch_progress=not arguments.no_epoch_progress,
+                        distributed_context=distributed,
+                    )
+                if distributed.is_main:
+                    print(
+                        json.dumps(
+                            {"execucoes_por_arquitetura": run_ids}, ensure_ascii=False
+                        )
+                    )
+            else:
+                run_id = run_experiments(
+                    config=config,
                     records=records,
-                    model_tags=[tag],
+                    model_tags=selected_models,
                     strategies=arguments.strategies,
                     device_name=arguments.device,
+                    max_splits=arguments.max_splits,
+                    grid=grid,
                     log_level=arguments.log_level,
                     force_new_run=arguments.force_new_run,
                     reuse_completed_run=arguments.reuse_completed_run,
                     show_epoch_progress=not arguments.no_epoch_progress,
+                    distributed_context=distributed,
                 )
-            print(json.dumps({"execucoes_por_arquitetura": run_ids}, ensure_ascii=False))
-        else:
-            run_id = run_experiments(
-                config=config,
-                records=records,
-                model_tags=selected_models,
-                strategies=arguments.strategies,
-                device_name=arguments.device,
-                log_level=arguments.log_level,
-                force_new_run=arguments.force_new_run,
-                reuse_completed_run=arguments.reuse_completed_run,
-                show_epoch_progress=not arguments.no_epoch_progress,
-            )
-            print(f"Execucao concluida: {run_id}")
+                if distributed.is_main:
+                    print(f"Execucao concluida: {run_id}")
+        finally:
+            shutdown_distributed(distributed)
         return
     if arguments.command == "statistics":
+        # SciPy é pesado e contém extensões nativas. Importá-lo somente neste
+        # comando impede que cada worker do DataLoader o carregue ao recriar a
+        # CLI com multiprocessing="spawn" durante o treinamento.
+        from .statistics import compare_configurations
+
         result = compare_configurations(resolve_path(config, "results"), arguments.run_ids)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return

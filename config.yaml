@@ -55,9 +55,9 @@ augmentation:
 training:
   max_epochs: 60
   early_stopping_patience: 7
-  # Um único treinamento usa quatro processos para carregar e transformar
-  # imagens enquanto a GPU trabalha. Reduza para 2 ou 0 se houver problema
-  # específico com multiprocessing no ambiente em que o contêiner for usado.
+  # No DDP este total é dividido entre os ranks: 4 = 2 workers por GPU.
+  # Começamos de forma conservadora; depois de um piloto estável, 8 (4/GPU)
+  # pode ser comparado medindo o tempo, sem alterar a metodologia científica.
   num_workers: 4
   focal_gamma: 2.0
   focal_alpha: [0.71, 0.29]
@@ -70,6 +70,33 @@ training:
     learning_rate: [3.0e-5, 1.0e-4]
     batch_size: [8, 16]
     weight_decay: [1.0e-4, 1.0e-3]
+
+distributed:
+  # O notebook 03 lança um processo por GPU com torchrun/NCCL. Os valores de
+  # batch da grade continuam sendo GLOBAIS: batch 8 = 4 pacientes por GPU.
+  enabled: true
+  nproc_per_node: 2
+  backend: nccl
+  timeout_seconds: 600
+  # BatchNorm normal é mais estável neste ambiente. O SyncBatchNorm causou um
+  # SIGSEGV nativo após várias épocas, sem Xid, OOM ou falha PCIe no kernel.
+  # O código sincroniza os buffers acumulados antes de validação e teste.
+  sync_batchnorm: false
+  # Não transmite buffers antes de cada forward. Isso é redundante porque o
+  # código já os sincroniza antes da validação/teste e evita uma interação
+  # instável do DDP com o BatchNorm do backbone compartilhado por OD e OE.
+  broadcast_buffers: false
+  # Se um coletivo NCCL parar de responder, o watchdog encerra o trabalho em
+  # vez de deixá-lo indefinidamente ocupando as GPUs.
+  heartbeat_timeout_seconds: 300
+  trace_buffer_size: 2000
+
+monitoring:
+  # Não é necessário para o DDP. Deixe false e acompanhe pelo terminal com
+  # `watch -n 1 nvidia-smi`; ative apenas se quiser um histórico em CSV.
+  enabled: false
+  interval_seconds: 5
+  directory: resultados/monitoring
 
 storage:
   # As probabilidades por paciente são necessárias para curvas e análises futuras.

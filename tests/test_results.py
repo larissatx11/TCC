@@ -1,7 +1,7 @@
 import csv
 from pathlib import Path
 
-from cimt_experiment.results import CsvResultStore
+from cimt_experiment.results import CsvResultStore, PREDICTION_FIELDS
 
 
 def test_csv_store_saves_readable_experiment_files(tmp_path: Path) -> None:
@@ -100,6 +100,22 @@ def test_csv_store_resumes_and_clears_only_incomplete_fold_trials(tmp_path: Path
         "peak_gpu_memory_mb": 500.0,
     }
     store.save_trial(run_id, trial)
+    predictions_path = store.run_directory(run_id) / "test_predictions.csv"
+    with predictions_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.DictWriter(stream, fieldnames=PREDICTION_FIELDS)
+        writer.writeheader()
+        writer.writerow(
+            {
+                "run_id": run_id,
+                "model_tag": "model",
+                "strategy": "partial",
+                "repeat_index": 0,
+                "fold_index": 0,
+                "patient_id": "patient-1",
+                "label": 1,
+                "probability": 0.9,
+            }
+        )
     store.finish_run(run_id, "failed")
 
     store.resume_run(run_id, config)
@@ -112,6 +128,8 @@ def test_csv_store_resumes_and_clears_only_incomplete_fold_trials(tmp_path: Path
     with (store.run_directory(run_id) / "trials.csv").open(
         newline="", encoding="utf-8-sig"
     ) as stream:
+        assert list(csv.DictReader(stream)) == []
+    with predictions_path.open(newline="", encoding="utf-8-sig") as stream:
         assert list(csv.DictReader(stream)) == []
 
 
