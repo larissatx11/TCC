@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import gc
 import itertools
 import json
 import math
+import os
 from copy import deepcopy
 from pathlib import Path
 from time import perf_counter
@@ -22,6 +24,7 @@ from .models import build_model, configure_fine_tuning
 from .preprocessing import preprocessing_settings
 from .splits import create_repeated_splits, load_splits, validate_splits
 from .results import CsvResultStore
+
 
 def _synchronize_device(device: torch.device) -> None:
     """Espera a GPU terminar para que medições de tempo sejam reais."""
@@ -55,7 +58,6 @@ def validate_training_setup(
     tags = model_tags or [model["tag"] for model in config["models"]]
     selected_strategies = strategies or config["fine_tuning_strategies"]
     candidates = grid if grid is not None else hyperparameter_grid(config)
-
     for tag in tags:
         model_config(config, tag)
     invalid_strategies = [
@@ -165,6 +167,7 @@ def _step(
     training = optimizer is not None
     model.train(training)
     total_loss = 0.0
+    sample_count = 0
     predictions: list[dict[str, Any]] = []
     context = torch.enable_grad() if training else torch.inference_mode()
     total_batches = len(loader)
@@ -186,6 +189,7 @@ def _step(
                 optimizer.step()
             probabilities = torch.softmax(logits, dim=1)[:, 1].detach().cpu().tolist()
             total_loss += loss.item() * labels.shape[0]
+            sample_count += labels.shape[0]
             predictions.extend(
                 {
                     "patient_id": patient_id,
@@ -202,7 +206,7 @@ def _step(
                 or batch_index % progress_interval == 0
             ):
                 batch_logger(batch_index, total_batches)
-    return total_loss / len(loader.dataset), predictions
+    return total_loss / max(sample_count, 1), predictions
 
 def _fit_candidate(
     model_settings: dict[str, Any],
@@ -245,10 +249,18 @@ def _fit_candidate(
         config["training"]["focal_alpha"], config["training"]["focal_gamma"]
     ).to(device)
     train_loader = _loader(
-        train_records, image_dir, config, hyperparameters["batch_size"], training=True
+        train_records,
+        image_dir,
+        config,
+        hyperparameters["batch_size"],
+        training=True,
     )
     validation_loader = _loader(
-        validation_records, image_dir, config, hyperparameters["batch_size"], training=False
+        validation_records,
+        image_dir,
+        config,
+        hyperparameters["batch_size"],
+        training=False,
     )
     _synchronize_device(device)
     setup_seconds = perf_counter() - candidate_started
@@ -308,7 +320,10 @@ def _fit_candidate(
             # Early stopping acompanha perda, conforme a metodologia. A AUC e
             # usada depois para escolher a combinacao da grade.
             best_loss, best_epoch, stale_epochs = validation_loss, epoch, 0
-            best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
+            best_state = {
+                key: value.detach().cpu().clone()
+                for key, value in model.state_dict().items()
+            }
             best_predictions = predictions
         else:
             stale_epochs += 1
@@ -324,7 +339,7 @@ def _fit_candidate(
         if device.type == "cuda"
         else 0.0
     )
-    return best_state, {
+    trial_metrics = {
         "best_epoch": best_epoch,
         "epochs_trained": epochs_trained,
         "validation_loss": best_loss,
@@ -344,6 +359,14 @@ def _fit_candidate(
         "validation_specificity": metrics["specificity"],
         "validation_f1_score": metrics["f1_score"],
     }
+    # O estado escolhido já está na CPU. Descartar explicitamente modelo,
+    # otimizador e DataLoaders impede que dezenas de combinações da grade
+    # mantenham contextos CUDA ou workers vivos por mais tempo que o necessário.
+    del model, optimizer, criterion, train_loader, validation_loader
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return best_state, trial_metrics
 
 def run_experiments(
     config: dict[str, Any],
@@ -383,6 +406,14 @@ def run_experiments(
         raise ValueError("log_level deve ser: epoch, trial, fold ou silent.")
     torch.manual_seed(config["project"]["seed"])
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
+    if device.type == "cuda":
+        # Evita que o cuDNN escolha algoritmos diferentes entre execuções.
+        # Além de melhorar a reprodutibilidade do TCC, esta configuração reduz
+        # uma fonte de variação nativa durante o backward das CNNs. O launcher
+        # do notebook 03 também usa a API legada estável do cuDNN em um processo
+        # novo para cada arquitetura.
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True
     tags = model_tags or [model["tag"] for model in config["models"]]
     selected_strategies = strategies or config["fine_tuning_strategies"]
     candidates = grid if grid is not None else hyperparameter_grid(config)
@@ -420,13 +451,14 @@ def run_experiments(
         "grid": deepcopy(candidates),
         "grid_combinations": len(candidates),
         "log_level": log_level,
+        "device_count": 1,
+        "batch_size_semantics": "single_gpu",
     }
     if resume_run_id and force_new_run:
         raise ValueError("Use resume_run_id ou force_new_run, não os dois.")
 
+    skip_completed_run = False
     if resume_run_id:
-        # A retomada só é aceita se inclusive estas escolhas de execução forem
-        # iguais às que originaram o ID.
         store.resume_run(resume_run_id, stored_config)
         run_id = resume_run_id
     else:
@@ -447,10 +479,12 @@ def run_experiments(
                         f"Execução idêntica já concluída: {run_id[:8]}. Nada será repetido.",
                         flush=True,
                     )
-                    return run_id
+                    skip_completed_run = True
         if run_id is None:
             run_id = store.start_run(stored_config)
-    completed_folds = store.completed_folds(run_id)
+    completed_folds = {tuple(item) for item in store.completed_folds(run_id)}
+    if skip_completed_run:
+        return run_id
     strategies = selected_strategies
 
     def log(message: str, minimum: str = "fold") -> None:
@@ -461,6 +495,7 @@ def run_experiments(
     total_configurations = len(tags) * len(strategies)
     log(
         f"Execução {run_id[:8]} | dispositivo={device} | "
+        "1 GPU | "
         f"{total_configurations} configuração(ões) | {len(splits)} fold(s) | "
         f"{len(candidates)} combinação(ões) da grade"
     )
@@ -498,8 +533,9 @@ def run_experiments(
             validation_records = _records_for_ids(record_map, split["validation"])
             test_records = _records_for_ids(record_map, split["test"])
             # Se a execução parou no meio deste fold, suas tentativas não têm
-            # estado de modelo suficiente para continuar. Limpamos só essas
-            # linhas e refazemos o fold; os folds completos permanecem intactos.
+            # estado de modelo suficiente para continuar. Limpamos somente as
+            # tentativas e predições parciais desse fold e o refazemos; folds
+            # com métrica final permanecem intactos.
             store.clear_trials_for_fold(
                 run_id,
                 {
@@ -568,6 +604,17 @@ def run_experiments(
                             melhor="sim" if improved else "não",
                             refresh=True,
                         )
+                    else:
+                        # No pipeline completo a barra foi removida. Uma linha
+                        # por época é suficiente para confirmar que o treino
+                        # continua avançando sem acumular atualizações de tqdm
+                        # na saída do Jupyter.
+                        log(
+                            f"    época {epoch:02d} | treino={train_loss:.4f} | "
+                            f"val={validation_loss:.4f} | AUC={validation_auc:.4f} | "
+                            f"melhor={'sim' if improved else 'não'}",
+                            "epoch",
+                        )
 
                 def show_batch(
                     epoch: int,
@@ -602,7 +649,9 @@ def run_experiments(
                         hyperparameters,
                         device,
                         trial_seed,
-                        show_epoch if epoch_progress is not None else None,
+                        show_epoch
+                        if epoch_progress is not None or log_level == "epoch"
+                        else None,
                         show_batch if epoch_progress is not None else None,
                     )
                 finally:
@@ -687,6 +736,14 @@ def run_experiments(
                         if device.type == "cuda"
                         else "CPU"
                     ),
+                    "torch_version": torch.__version__,
+                    "cuda_runtime_version": torch.version.cuda or "",
+                    "cudnn_version": torch.backends.cudnn.version() or "",
+                    "cudnn_deterministic": torch.backends.cudnn.deterministic,
+                    "cudnn_benchmark": torch.backends.cudnn.benchmark,
+                    "cudnn_v8_api_disabled": os.environ.get(
+                        "TORCH_CUDNN_V8_API_DISABLED", "0"
+                    ),
                     # Nome separado de ``precision``, que continua sendo a
                     # métrica estatística de valor preditivo positivo.
                     "compute_precision": "float32",
@@ -761,7 +818,17 @@ def run_experiments(
                 if config.get("storage", {}).get("save_test_predictions", True)
                 else []
             )
-            store.save_fold(run_id, identity, metrics, checkpoint_reference, stored_predictions)
+            store.save_fold(
+                run_id, identity, metrics, checkpoint_reference, stored_predictions
+            )
+            del model, state, selection
+            # Em execuções longas, especialmente quando iniciadas pelo
+            # Jupyter, a coleta explícita garante que DataLoaders, workers e
+            # referências cíclicas do fold anterior sejam descartados antes
+            # de começar o próximo fold.
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         store.finish_run(run_id)
         log(f"\nExecução concluída. run_id={run_id}")
     except (Exception, KeyboardInterrupt):

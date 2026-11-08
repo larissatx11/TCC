@@ -51,8 +51,8 @@ docker compose up -d --build
 ```
 
 O Dockerfile usa uma base Python mínima. As bibliotecas CUDA de usuário vêm do
-wheel `cu129` do PyTorch, enquanto o driver da GPU é fornecido pela máquina por
-meio do NVIDIA Container Toolkit. Isso evita manter duas cópias de CUDA/cuDNN
+wheel `cu128` do PyTorch, enquanto o driver da GPU é fornecido pela
+máquina por meio do NVIDIA Container Toolkit. Isso evita manter duas cópias de CUDA/cuDNN
 dentro da mesma imagem. Não use `--no-cache` rotineiramente: ele força novamente
 o download de vários gigabytes do PyTorch.
 
@@ -74,7 +74,7 @@ driver, Docker/WSL 2 e GPU; não no código do experimento.
 2. `01_dados_e_preprocessamento.ipynb` — confere a GPU, os dados, o pipeline C e os splits;
 3. `00_comparacao_mlps.ipynb` — seleciona a MLP classificadora e o ramo demográfico;
 4. `02_piloto_uma_rede.ipynb` — testa uma rede com logs por época;
-5. `03_pipeline_completo.ipynb` — executa a metodologia completa do TCC;
+5. `03_pipeline_completo.ipynb` — executa a metodologia completa do TCC em uma GPU;
 6. `04_resultados.ipynb` — lê os CSVs e faz a análise estatística.
 
 ## Estrutura usada
@@ -87,6 +87,7 @@ src/cimt_experiment/  funções auxiliares importadas pelos notebooks
 data/processed/       imagens pré-processadas em disco
 data/splits/          divisões reproduzíveis das 3 repetições × 10 folds
 resultados/results/    resultados em CSV, organizados por arquitetura
+resultados/training_logs/ saída textual de cada arquitetura
 resultados/checkpoints checkpoints opcionais; a pasta só existe se forem ativados
 legacy/               versão antiga, mantida apenas para consulta
 ```
@@ -121,7 +122,8 @@ resultados/results/<arquitetura>/<data_e_experimento>/
 O `trials.csv` registra preparação, treino, validação, duração total e pico de memória de cada
 combinação da grade. O `fold_metrics.csv` registra a duração da busca completa, os tempos da
 combinação vencedora, avaliação do teste, pacientes por segundo, dispositivo, precisão
-computacional, tamanho da imagem, workers, tamanhos dos conjuntos e quantidade de parâmetros.
+computacional, tamanho da imagem, workers, tamanhos dos conjuntos, quantidade de parâmetros,
+versões PyTorch/CUDA/cuDNN e custo computacional.
 O tempo de teste inclui carregamento dos lotes e cálculo das métricas; a latência isolada para a
 aplicação continua sendo medida pelo benchmark de inferência do notebook `04`.
 As seleções preliminares das MLPs ficam separadas em
@@ -146,15 +148,53 @@ fica adiado para uma execução isolada posterior, evitando que o foundation mod
 estabilidade desta etapa. Cada backbone é executado e armazenado separadamente; ao reabrir o
 notebook, modelos já concluídos são ignorados e o modelo interrompido continua automaticamente.
 
-O notebook `03` usa apenas uma GPU e executa as arquiteturas sequencialmente. Na máquina com
-duas placas ele prefere `cuda:1`, deixando a GPU que dirige o monitor e o AnyDesk livre; em uma
-máquina com uma placa usa automaticamente `cuda:0`. Não há threads nem subprocessos para
-dividir modelos entre GPUs. As pastas continuam separadas por arquitetura, e a barra mostra o
-avanço das épocas e dos lotes do treinamento atual.
+### Execução em uma GPU
 
-`training.num_workers: 4` permite carregar e transformar imagens em paralelo dentro desse único
-treinamento. Se um ambiente específico apresentar problema com multiprocessing, reduza para 2
-ou 0 sem alterar a metodologia experimental.
+O notebook `03` usa uma única GPU. Os batches da grade continuam sendo exatamente 8 e 16
+pacientes, preservando a metodologia científica.
+
+O Jupyter funciona apenas como lançador. Cada backbone é treinado em um processo Python novo e,
+ao terminar, esse processo libera integralmente seu contexto CUDA, modelos, DataLoaders e workers
+antes do próximo backbone. A execução também recusa iniciar se detectar outro
+`cimt_experiment.cli train` ativo, evitando dois treinamentos acidentais na mesma GPU.
+
+OD e OE continuam produzindo embeddings separados, mas suas imagens são reunidas ao longo da
+dimensão do batch antes do backbone. Uma única chamada processa as duas metades e, em seguida, os
+embeddings são separados e fundidos na ordem OD/OE. Isso preserva o backbone compartilhado e evita
+duas execuções consecutivas dos mesmos buffers de BatchNorm dentro de um passo.
+
+`MODO_PILOTO = True` testa ResNet50 com 1 fold, 2 combinações, estratégias full/partial e 20
+épocas. Para a metodologia completa, use `MODO_PILOTO = False`. Deixe
+`FORCAR_NOVA_EXECUCAO = False`: modelos e folds concluídos são reutilizados automaticamente e o
+fold interrompido é refeito. A saída não usa barra de progresso; mostra uma linha por época e fica
+salva em `resultados/training_logs/`.
+
+O processo novo recebe `TORCH_CUDNN_V8_API_DISABLED=1`, usa algoritmos cuDNN determinísticos e
+limita as threads internas da CPU. Essas são escolhas de execução/reprodutibilidade e não alteram
+arquitetura, dados, hiperparâmetros ou protocolo estatístico. O `CUDA_LAUNCH_BLOCKING` não é usado
+no experimento final porque é somente uma ferramenta de diagnóstico e reduz muito o desempenho.
+
+`training.num_workers: 4` significa quatro workers para a única GPU. O valor pode ser comparado
+por tempo depois de um piloto estável, mas não deve ser aumentado durante uma execução já iniciada.
+
+Durante o treino, uma conferência rápida em outro terminal é:
+
+```bash
+watch -n 1 nvidia-smi
+```
+
+Se ocorrer um travamento total e for necessário reiniciar a máquina, o arquivo em
+`resultados/training_logs/` preservará a saída até a última linha concluída. Depois do reboot,
+procure erros do kernel/driver do boot anterior:
+
+```bash
+sudo journalctl -k -b -1 | grep -Ei 'NVRM|Xid|oom|segfault|watchdog|pcie'
+```
+
+Um travamento completo do sistema pode ocorrer abaixo do processo Python (driver, PCIe, fonte,
+temperatura ou kernel); por isso nenhum `try/except` garante recuperação. O tratamento implementado
+cobre exceções Python e interrupções normais, encerra os workers do processo atual e preserva os
+folds já concluídos e os diagnósticos disponíveis.
 
 ## Ativar o RETFound
 

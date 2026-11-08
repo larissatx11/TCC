@@ -29,8 +29,10 @@ class DemographicMLP(nn.Module):
 class MultimodalCIMTModel(nn.Module):
     """Fusão tardia de OD e OE, com dados demográficos opcionais.
 
-    O mesmo backbone processa os dois olhos. Portanto, os pesos visuais
-    são realmente compartilhados, e não existem duas CNNs independentes.
+    O mesmo backbone processa os dois olhos em um único lote concatenado.
+    Portanto, os pesos visuais são realmente compartilhados, e não existem
+    duas CNNs independentes. O forward visual único também evita executar
+    duas vezes o backbone e reduz o custo do processamento bilateral.
     use_demographics=False existe para isolar a contribuição das imagens
     durante a comparação dos pré-processamentos; o experimento principal
     mantém o ramo demográfico ativado.
@@ -65,8 +67,18 @@ class MultimodalCIMTModel(nn.Module):
     def forward(
         self, right_eye: torch.Tensor, left_eye: torch.Tensor, metadata: torch.Tensor
     ) -> torch.Tensor:
-        right_embedding = self.backbone(right_eye)
-        left_embedding = self.backbone(left_eye)
+        if right_eye.shape[0] != left_eye.shape[0]:
+            raise ValueError("Os lotes de OD e OE devem possuir o mesmo número de pacientes.")
+
+        # OD ocupa a primeira metade e OE a segunda. Assim o backbone, inclusive
+        # suas camadas de BatchNorm, é chamado somente uma vez por passo. Depois
+        # separamos os embeddings sem alterar a ordem da fusão bilateral usada
+        # anteriormente: [embedding_OD, embedding_OE, dados_demográficos].
+        patient_count = right_eye.shape[0]
+        bilateral_images = torch.cat((right_eye, left_eye), dim=0)
+        bilateral_embeddings = self.backbone(bilateral_images)
+        right_embedding, left_embedding = bilateral_embeddings.split(patient_count, dim=0)
+
         embeddings = [right_embedding, left_embedding]
         if self.demographic is not None:
             embeddings.append(self.demographic(metadata))
