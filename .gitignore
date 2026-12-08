@@ -24,3 +24,4 @@ legacy/outputs/
 # Temporarios
 tmp/
 .Trash-*/
+tests/

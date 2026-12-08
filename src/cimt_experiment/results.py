@@ -120,6 +120,8 @@ FOLD_FIELDS = [
     "cudnn_benchmark",
     "cudnn_v8_api_disabled",
     "compute_precision",
+    "gradient_checkpointing",
+    "pytorch_cuda_alloc_conf",
     "image_size",
     "num_workers",
     "train_patients",

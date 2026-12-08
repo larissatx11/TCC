@@ -1,0 +1,22 @@
+# Allowlist: não envia dataset, pesos, resultados ou .env ao contexto da imagem.
+**
+!pyproject.toml
+!config.yaml
+!.streamlit/
+!.streamlit/config.toml
+!src/
+!src/**
+!apps/
+!apps/cad/
+!apps/cad/app.py
+!apps/cad/theme.css
+!apps/cad/logo/
+!apps/cad/logo/logo-roxo.png
+!apps/cad/logo/logo-pequena-roxo.png
+!apps/cad/logo/logo-branco.png
+!apps/cad/static/
+!apps/cad/static/fonts/
+!apps/cad/static/fonts/InterVariable.woff2
+!apps/cad/static/fonts/LICENSE.txt
+**/__pycache__
+**/*.pyc

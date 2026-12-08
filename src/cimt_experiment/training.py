@@ -31,6 +31,35 @@ def _synchronize_device(device: torch.device) -> None:
     if device.type == "cuda":
         torch.cuda.synchronize(device)
 
+
+def _memory_optimization_settings(
+    model_settings: dict[str, Any], device: torch.device
+) -> dict[str, bool]:
+    """Resolve otimizações de memória sem alterar a configuração das outras redes.
+
+    O checkpointing recalcula os blocos do RETFound durante o backward para
+    reduzir a memória das ativações. Todo o treinamento permanece em float32,
+    como nas demais arquiteturas, e o batch da grade não é modificado.
+    """
+    is_retfound = model_settings["tag"] == "retfound"
+    return {
+        "gradient_checkpointing": bool(
+            model_settings.get("gradient_checkpointing", is_retfound)
+        ),
+    }
+
+
+def _set_gradient_checkpointing(model, enabled: bool) -> None:
+    """Liga o recurso nativo do backbone somente durante a fase de treino."""
+    setter = getattr(model.backbone, "set_grad_checkpointing", None)
+    if enabled and not callable(setter):
+        raise RuntimeError(
+            "O modelo solicitou gradient checkpointing, mas o backbone não oferece "
+            "set_grad_checkpointing()."
+        )
+    if callable(setter):
+        setter(enable=enabled)
+
 def hyperparameter_grid(config: dict[str, Any]) -> list[dict[str, Any]]:
     """Expande as três listas do YAML na grade cartesiana configurada."""
     grid = config["training"]["grid"]
@@ -233,6 +262,7 @@ def _fit_candidate(
         torch.cuda.manual_seed_all(random_seed)
     model = build_model(model_settings).to(device)
     configure_fine_tuning(model, model_settings["family"], strategy)
+    memory_settings = _memory_optimization_settings(model_settings, device)
 
     # Reiniciar o gerador depois de construir o modelo evita que backbones de
     # tamanhos diferentes consumam quantidades diferentes de numeros aleatorios
@@ -283,6 +313,9 @@ def _fit_candidate(
             )
         _synchronize_device(device)
         phase_started = perf_counter()
+        _set_gradient_checkpointing(
+            model, memory_settings["gradient_checkpointing"]
+        )
         train_loss, _ = _step(
             model,
             train_loader,
@@ -295,6 +328,8 @@ def _fit_candidate(
         training_seconds += perf_counter() - phase_started
 
         phase_started = perf_counter()
+        # A avaliação não precisa recomputar ativações porque não há backward.
+        _set_gradient_checkpointing(model, False)
         validation_loss, predictions = _step(
             model,
             validation_loader,
@@ -454,6 +489,24 @@ def run_experiments(
         "device_count": 1,
         "batch_size_semantics": "single_gpu",
     }
+    # Esta chave aparece apenas nos runs do RETFound. Assim, os seis modelos já
+    # concluídos em float32 continuam compatíveis e não são treinados novamente,
+    # enquanto o run antigo do RETFound (que terminou em OOM) não é misturado ao
+    # novo protocolo de memória.
+    optimized_models: dict[str, dict[str, Any]] = {}
+    for tag in tags:
+        settings = model_config(config, tag)
+        memory_settings = _memory_optimization_settings(settings, device)
+        if any(memory_settings.values()):
+            optimized_models[tag] = {
+                **memory_settings,
+                "compute_precision": "float32",
+                "pytorch_cuda_alloc_conf": os.environ.get(
+                    "PYTORCH_CUDA_ALLOC_CONF", ""
+                ),
+            }
+    if optimized_models:
+        stored_config["execution"]["memory_optimizations"] = optimized_models
     if resume_run_id and force_new_run:
         raise ValueError("Use resume_run_id ou force_new_run, não os dois.")
 
@@ -499,6 +552,13 @@ def run_experiments(
         f"{total_configurations} configuração(ões) | {len(splits)} fold(s) | "
         f"{len(candidates)} combinação(ões) da grade"
     )
+    for tag, optimization in optimized_models.items():
+        log(
+            f"Otimizações de memória de {tag}: "
+            f"precisão={optimization['compute_precision']} | "
+            f"gradient_checkpointing={optimization['gradient_checkpointing']} | "
+            f"allocator={optimization['pytorch_cuda_alloc_conf'] or 'padrão'}"
+        )
     try:
         # ORDEM ATUAL DE EXECUCAO (o item mais a direita varia primeiro):
         # 1. escolhe um modelo, por exemplo ResNet-50;
@@ -513,6 +573,7 @@ def run_experiments(
         # (repeat, fold).
         for tag, strategy, split in itertools.product(tags, strategies, splits):
             settings = model_config(config, tag)
+            memory_settings = _memory_optimization_settings(settings, device)
             fold_identity = (tag, strategy, split["repeat"], split["fold"])
             if fold_identity in completed_folds:
                 log(
@@ -747,6 +808,12 @@ def run_experiments(
                     # Nome separado de ``precision``, que continua sendo a
                     # métrica estatística de valor preditivo positivo.
                     "compute_precision": "float32",
+                    "gradient_checkpointing": memory_settings[
+                        "gradient_checkpointing"
+                    ],
+                    "pytorch_cuda_alloc_conf": os.environ.get(
+                        "PYTORCH_CUDA_ALLOC_CONF", ""
+                    ),
                     "image_size": config["data"]["image_size"],
                     "num_workers": config["training"]["num_workers"],
                     "train_patients": len(train_records),
@@ -845,10 +912,21 @@ def train_final_model(
     hyperparameters: dict[str, Any],
     output_path: str | Path,
     device_name: str | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> Path:
     """Estima a melhor epoca em holdout e retreina a configuracao em toda a coorte."""
     torch.manual_seed(config["project"]["seed"])
+    # Mesmas opções usadas em run_experiments; não muda o protocolo do modelo.
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
+    output_path = Path(output_path)
+    if not output_path.is_absolute():
+        output_path = Path(config["_root"]) / output_path
+    if output_path.exists():
+        raise FileExistsError(f"Checkpoint já existe: {output_path}. Use outro destino.")
+    _synchronize_device(device)
+    final_started = perf_counter()
     settings = model_config(config, tag)
     holdout = create_repeated_splits(
         records,
@@ -861,7 +939,8 @@ def train_final_model(
     development_ids = holdout["train"] + holdout["validation"]
     development_records = _records_for_ids(record_map, development_ids)
     validation_records = _records_for_ids(record_map, holdout["test"])
-    _, selection = _fit_candidate(
+    print(f"[{tag} | {strategy}] Selecionando o número de épocas em holdout...", flush=True)
+    holdout_state, selection = _fit_candidate(
         settings,
         strategy,
         development_records,
@@ -871,12 +950,22 @@ def train_final_model(
         hyperparameters,
         device,
         config["project"]["seed"],
+        epoch_logger=lambda epoch, train, val, auc, improved: print(
+            f"  holdout época {epoch:02d} | treino={train:.4f} | val={val:.4f} | AUC={auc:.4f}", flush=True
+        ),
     )
+    del holdout_state
+    gc.collect()
+    holdout_seconds = perf_counter() - final_started
     torch.manual_seed(config["project"]["seed"])
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(config["project"]["seed"])
     model = build_model(settings).to(device)
     configure_fine_tuning(model, settings["family"], strategy)
+    memory_settings = _memory_optimization_settings(settings, device)
+    _set_gradient_checkpointing(
+        model, memory_settings["gradient_checkpointing"]
+    )
     optimizer = AdamW(
         (parameter for parameter in model.parameters() if parameter.requires_grad),
         lr=hyperparameters["learning_rate"],
@@ -892,16 +981,46 @@ def train_final_model(
         hyperparameters["batch_size"],
         training=True,
     )
-    # O holdout define apenas a quantidade de epocas. Depois disso, um modelo
-    # novo e treinado usando todos os 2.903 pacientes.
-    for _ in range(selection["best_epoch"]):
-        _step(model, loader, criterion, device, optimizer)
-    output_path = Path(output_path)
-    if not output_path.is_absolute():
-        output_path = Path(config["_root"]) / output_path
+    # O holdout define apenas a quantidade de épocas. O modelo é reinicializado
+    # e retreinado em toda a coorte; não é usado para reestimar AUC de teste.
+    _synchronize_device(device)
+    refit_started = perf_counter()
+    print(f"[{tag} | {strategy}] Retreino em {len(records)} pacientes, {selection['best_epoch']} épocas.", flush=True)
+    for epoch in range(1, selection["best_epoch"] + 1):
+        loss, _ = _step(
+            model,
+            loader,
+            criterion,
+            device,
+            optimizer,
+        )
+        print(f"  final época {epoch:02d}/{selection['best_epoch']} | treino={loss:.4f}", flush=True)
+    _synchronize_device(device)
+    refit_seconds = perf_counter() - refit_started
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
+    metadata = {
+        "weights_trained": True,
+        "training_scope": "full_cohort_refit_not_cross_validation_test_model",
+        "preprocessing_settings": preprocessing_settings(config),
+        "config": {k: deepcopy(v) for k, v in config.items() if not k.startswith("_")},
+        "selection_provenance": provenance or {},
+        "training_patients": len(records),
+        "seed": config["project"]["seed"],
+        "holdout_seconds": holdout_seconds,
+        "refit_training_seconds": refit_seconds,
+        "total_seconds_before_save": perf_counter() - final_started,
+        "device": str(device),
+        "torch_version": str(torch.__version__),
+        "cuda_version": torch.version.cuda,
+        "cudnn_deterministic": torch.backends.cudnn.deterministic,
+        "cudnn_benchmark": torch.backends.cudnn.benchmark,
+        "cudnn_v8_api_disabled": os.environ.get("TORCH_CUDNN_V8_API_DISABLED", "0"),
+        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU",
+        "parameters_total": sum(p.numel() for p in model.parameters()),
+        "parameters_trainable": sum(p.numel() for p in model.parameters() if p.requires_grad),
+    }
+    payload = {
+            **metadata,
             "model_state": {key: value.detach().cpu() for key, value in model.state_dict().items()},
             "model_settings": settings,
             "strategy": strategy,
@@ -911,7 +1030,15 @@ def train_final_model(
             "age_min": config["data"]["age_min"],
             "age_max": config["data"]["age_max"],
             "image_size": config["data"]["image_size"],
-        },
-        output_path,
+            "compute_precision": "float32",
+            "gradient_checkpointing": memory_settings["gradient_checkpointing"],
+    }
+    temporary = output_path.with_suffix(".pt.tmp")
+    torch.save(
+        payload, temporary,
     )
+    temporary.replace(output_path)
+    from .final_models import write_json
+    write_json(output_path.with_suffix(".json"), {k: v for k, v in payload.items() if k != "model_state"})
+    print(f"Checkpoint salvo em {output_path}", flush=True)
     return output_path.resolve()

@@ -1,7 +1,66 @@
 # TCC - China-Fundus-CIMT
 
+## Gerar pesos finais para custo computacional e CAD
+
+Use `notebooks/05_modelos_finais.ipynb`. Primeiro confira o plano com
+`EXECUTAR_TREINAMENTO = False`; depois altere para `True` para treinar.
+São gerados pesos separados para `full` e `partial` de cada arquitetura
+com resultados completos, sem sobrescrever os CSVs da validação cruzada.
+
+Alternativa pelo terminal, na raiz do projeto, no mesmo ambiente do treinamento:
+
+```bash
+python -m cimt_experiment.final_models --device cuda:0
+python -m cimt_experiment.final_models --device cuda:0 --execute
+```
+
+O primeiro comando só salva o plano. O segundo retreina sequencialmente,
+em processos independentes. Para começar com apenas uma configuração, acrescente
+`--models mobilenetv3_small --strategies partial`. Para CPU, use `--device cpu`.
+No Docker, execute os comandos no terminal do contêiner Jupyter ou use
+`docker compose exec jupyter python -m cimt_experiment.final_models --execute`
+se o serviço Jupyter tiver esse nome no seu Compose.
+
+A combinação final é a **mais frequente entre as vencedoras dos folds**, conforme
+as colunas `selected_*` do `fold_metrics.csv` original de cada execução.
+O código cruza essas escolhas com `trials.csv` para conferir sua consistência.
+Empates de frequência usam a maior AUC média de **validação interna** sobre
+todos os folds, não apenas aqueles vencidos pela combinação; persistindo o empate,
+usa-se a menor perda média e depois a tupla numérica dos hiperparâmetros.
+Métricas de teste não entram na seleção. A configuração original é preservada.
+Um holdout seleciona o número de épocas pela menor perda, e o modelo é então
+reinicializado e treinado em toda a coorte. Esses pesos **não devem ser usados
+para recalcular a acurácia/AUC nos antigos folds de teste**; destinam-se ao
+benchmark de inferência e ao CAD, cuja validação externa continua necessária.
+
+Saídas em `resultados/modelos_frequencia`: `<modelo>_<estrategia>.pt`, metadados `.json`,
+ranking e origem em `.selection.json`, logs `.log` e integridade em
+`.completed.json`. Reexecutar pula checkpoints concluídos e íntegros.
+O plano registra também a frequência, a proporção dos folds e a ocorrência de
+empate. A pasta nova preserva os planos/pesos antigos de `resultados/modelos`.
+Seleções diferentes exigem outra pasta `--output`. Se houver múltiplas execuções
+para a mesma rede, escolha explicitamente as pastas com `--runs pasta1 pasta2`.
+Grades incompletas, NaNs, folds ausentes e duplicados são recusados.
+Após um encerramento forçado, só remova `.final_models.lock` quando tiver
+confirmado que nenhum launcher ou treinamento dessa rotina permanece ativo.
+Não rode essa rotina junto com outro treinamento na mesma GPU.
+
+No notebook de resultados, carregue os pesos concluídos para o benchmark:
+
+```python
+from cimt_experiment.final_models import completed_checkpoints
+CHECKPOINTS_APLICACAO = completed_checkpoints(ROOT / 'resultados/modelos_frequencia')
+```
+
+O tempo registrado no retreino final não substitui os tempos da busca de
+hiperparâmetros ou dos folds originais. A latência deve ser medida separadamente
+pelo benchmark, com o mesmo dispositivo e protocolo para todas as configurações.
+
 Projeto experimental orientado por notebooks e executado em Docker com GPU NVIDIA.
 Não é necessário criar `.venv` nem instalar Python no Windows.
+
+O [sistema Arteria em Streamlit](apps/cad/README.md) tem um serviço
+Docker separado e opcional. Pode ser executado em CPU ou GPU, sem pesos treinados.
 
 ## Antes da primeira execução
 
@@ -142,11 +201,10 @@ O notebook `02` começa com uma MobileNet, as duas estratégias, um fold, uma co
 épocas. Ao alterar `MODO_RAPIDO = False`, a mesma rede usa as duas estratégias, os 30 folds e a
 grade completa, tornando-se metodologicamente equivalente ao recorte dessa rede no experimento final.
 
-O notebook `03` executa primeiro os seis backbones convencionais: full/partial fine-tuning,
-3 × 10 folds, holdout interno, grade de 8 combinações, Focal Loss e teste isolado. O RETFound
-fica adiado para uma execução isolada posterior, evitando que o foundation model comprometa a
-estabilidade desta etapa. Cada backbone é executado e armazenado separadamente; ao reabrir o
-notebook, modelos já concluídos são ignorados e o modelo interrompido continua automaticamente.
+O notebook `03` executa os seis backbones convencionais e o RETFound: full/partial fine-tuning,
+3 × 10 folds, holdout interno, grade de 8 combinações, Focal Loss e teste isolado. Cada backbone
+é executado e armazenado separadamente; ao reabrir o notebook, modelos já concluídos são
+ignorados e o modelo interrompido continua automaticamente.
 
 ### Execução em uma GPU
 
@@ -214,3 +272,9 @@ Ao construir o RETFound pela primeira vez, o peso é baixado automaticamente. O 
 `data/huggingface/`, fora da imagem Docker e do Git, e é reutilizado em todos os folds. Depois
 do primeiro download, a execução pode ser feita sem internet. Nunca coloque o token no
 `config.yaml`, em notebooks ou em arquivos de resultados.
+
+Como o RETFound usa um ViT-Large, seu treinamento ativa automaticamente gradient checkpointing,
+que reduz a VRAM recalculando ativações durante o backward. Todas as arquiteturas, inclusive o
+RETFound, permanecem integralmente em `float32`; os batches 8/16, splits, loss, épocas e protocolo
+de seleção não mudam. O `fold_metrics.csv` registra a precisão, o checkpointing e a configuração
+do allocator usados em cada resultado.
