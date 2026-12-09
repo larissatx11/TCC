@@ -16,14 +16,12 @@ services:
       - .:/workspace
 
     working_dir: /workspace
-    # Nesta maquina o NVIDIA Container Toolkit esta operando em modo CDI e
-    # exige que o contêiner seja iniciado explicitamente pelo runtime NVIDIA.
-    # NVIDIA_VISIBLE_DEVICES=all, abaixo, continua expondo todas as GPUs.
-    runtime: nvidia
+    # A máquina final possui uma única GPU. O código sempre seleciona cuda:0,
+    # que corresponde a essa GPU dentro do contêiner.
+    gpus: all
     ipc: host
 
     environment:
-      NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       JUPYTER_TOKEN: tcc123
       PYTHONPATH: /workspace/src
@@ -31,3 +29,21 @@ services:
       HF_HOME: /workspace/data/huggingface
       # Crie um arquivo .env com HF_TOKEN=hf_...; ele não deve ser versionado.
       HF_TOKEN: ${HF_TOKEN:-}
+
+  cad:
+    # Não inicia junto com o Jupyter em "docker compose up".
+    profiles: ["cad"]
+    image: tcc-cad:cpu
+    build:
+      context: .
+      dockerfile: apps/cad/Dockerfile
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./config.yaml:/workspace/config.yaml:ro
+      - ./resultados:/workspace/resultados:ro
+    environment:
+      CIMT_CAD_CONFIG: "${CIMT_CAD_CONFIG:-config.yaml}"
+      CIMT_CAD_CHECKPOINT: "${CIMT_CAD_CHECKPOINT:-}"
+      CIMT_CAD_DEVICE: cpu
+      CIMT_CAD_REQUIRE_TRAINED: "0"

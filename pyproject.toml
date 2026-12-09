@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 notebook = ["jupyterlab>=4,<5", "ipykernel>=6,<7", "matplotlib>=3.8,<4"]
+cad = ["streamlit>=1.50,<2", "reportlab>=4,<5"]
 dev = ["pytest>=8,<9", "ruff>=0.5,<1"]
 
 [project.scripts]

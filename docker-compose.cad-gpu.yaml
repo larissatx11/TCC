@@ -1,0 +1,11 @@
+# Combine este arquivo com docker-compose.yaml para habilitar CUDA só no CAD.
+services:
+  cad:
+    image: tcc-cad:cuda128
+    build:
+      args:
+        PYTORCH_INDEX_URL: https://download.pytorch.org/whl/cu128
+    gpus: all
+    environment:
+      CIMT_CAD_DEVICE: "cuda:0"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"

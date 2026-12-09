@@ -1,0 +1,6 @@
+# Exige modelo treinado sem publicar a porta na rede.
+services:
+  cad:
+    environment:
+      CIMT_CAD_CHECKPOINT: "${CIMT_CAD_CHECKPOINT:?Informe o caminho do modelo treinado}"
+      CIMT_CAD_REQUIRE_TRAINED: "1"

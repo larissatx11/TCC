@@ -2,8 +2,6 @@ project:
   name: china-fundus-cimt
   seed: 42
 
-# Troque o nome antes de cada grupo de testes. Esse valor e salvo nos CSVs
-# junto com uma copia completa da configuracao utilizada.
 experiment:
   name: baseline
   description: Metodologia principal descrita no TCC
@@ -23,8 +21,6 @@ data:
   cimt_threshold_mm: 0.9
 
 preprocessing:
-  # Parâmetro central: troque apenas este nome para reutilizar A, B ou C.
-  # load_config sincroniza automaticamente paths.processed_images e clahe_mode.
   selected_pipeline: C_clahe_rgb
   threshold: 10
   crop_margin: 0.01
@@ -32,19 +28,12 @@ preprocessing:
   clahe_tile_grid: [8, 8]
 
 cross_validation:
-  # IMPORTANTE: isto gera 3 repeticoes de uma validacao cruzada com 10 folds.
-  # Portanto, cada configuracao produz 3 x 10 = 30 resultados de teste.
-  # Nao sao 30 repeticoes independentes de um unico holdout.
   n_splits: 10
   n_repeats: 3
   validation_fraction: 0.20
-  # Cada semente abaixo define uma separacao diferente dos dez folds de uma
-  # repeticao. O mesmo arquivo de splits e reutilizado por todos os modelos.
-  seeds: [42, 137, 2026]
+  seeds: [42, 11, 2026]
 
 augmentation:
-  # Estas transformacoes so sao aplicadas no conjunto de treino.
-  # Valores zero desativam a transformacao correspondente.
   horizontal_flip_probability: 0.5
   rotation_degrees: 15
   brightness: 0.2
@@ -55,35 +44,21 @@ augmentation:
 training:
   max_epochs: 60
   early_stopping_patience: 7
-  # Nesta máquina, workers multiprocessing deixaram processos zumbis e
-  # bloquearam o primeiro lote. Zero faz a leitura no próprio processo de
-  # treinamento e é a configuração mais estável para as duas filas simultâneas.
-  # Só aumente novamente após um piloto curto e monitorado.
-  num_workers: 0
+  num_workers: 4
   focal_gamma: 2.0
   focal_alpha: [0.71, 0.29]
   optimizer: adamw
   selection_metric: auc_roc
   grid:
-    # Grade reduzida após o piloto: 2 × 2 × 2 = 8 combinações por fold.
-    # Removemos lr=1e-5, que torna a adaptação muito lenta, e weight_decay=1e-5,
-    # mantendo ainda valores moderado e forte para cada eixo principal.
     learning_rate: [3.0e-5, 1.0e-4]
     batch_size: [8, 16]
     weight_decay: [1.0e-4, 1.0e-3]
 
 storage:
-  # As probabilidades por paciente são necessárias para curvas e análises futuras.
   save_test_predictions: true
-  # Guardar um peso por fold geraria até 420 arquivos grandes. A baseline salva
-  # métricas e predições, mas não esses checkpoints intermediários.
   save_fold_checkpoints: false
 
-# Ponto central para testar tamanhos das MLPs sem alterar o codigo Python.
-# Cada item da lista cria uma camada Linear seguida por ReLU.
 architecture:
-  # O experimento principal combina os embeddings de OD/OE com idade e gênero.
-  # Apenas a comparação de pré-processamento desativa estes metadados.
   use_demographics: true
   demographic_hidden: [32, 16]
   classifier_hidden: [256]

@@ -1,0 +1,49 @@
+[server]
+enableStaticServing = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#5B3D85"
+backgroundColor = "#F7F7FA"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#252334"
+linkColor = "#5B3D85"
+borderColor = "#E2DFE8"
+showWidgetBorder = true
+baseRadius = "0.65rem"
+buttonRadius = "0.55rem"
+font = "Inter, sans-serif"
+headingFont = "Inter, sans-serif"
+chartCategoricalColors = ["#5B3D85", "#8768B3", "#315D9A", "#176B52", "#A33346"]
+
+violetColor = "#8768B3"
+violetBackgroundColor = "#EEE8F7"
+grayTextColor = "#625C70"
+greenColor = "#176B52"
+greenTextColor = "#176B52"
+redColor = "#A33346"
+redTextColor = "#A33346"
+orangeColor = "#94600D"
+orangeTextColor = "#94600D"
+yellowColor = "#94600D"
+yellowTextColor = "#94600D"
+blueColor = "#315D9A"
+blueTextColor = "#315D9A"
+
+[theme.sidebar]
+primaryColor = "#EEE8F7"
+backgroundColor = "#38254F"
+secondaryBackgroundColor = "#5B3D85"
+textColor = "#FFFFFF"
+grayTextColor = "#EEE8F7"
+borderColor = "#8768B3"
+linkColor = "#EEE8F7"
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/InterVariable.woff2"
+style = "normal"
+weight = "100 900"

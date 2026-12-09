@@ -1,4 +1,4 @@
-# Deep learning. No Docker, estas versões são instaladas pelo índice CUDA 12.9.
+# Deep learning. No Docker, estas versões são instaladas pelo índice CUDA 12.8.
 # Manter os números aqui também documenta exatamente o ambiente experimental.
 torch==2.8.0
 torchvision==0.23.0
