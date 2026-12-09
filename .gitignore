@@ -17,6 +17,7 @@ legacy/outputs/
 *.pt
 *.pth
 .env
+output/
 
 # Notebooks
 .ipynb_checkpoints/
