@@ -11,6 +11,21 @@ import streamlit as st
 import yaml
 from PIL import Image
 
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SRC_PATH = PROJECT_ROOT / "src"
+
+sys.path.insert(0, str(SRC_PATH))
+
+print("RAIZ:", PROJECT_ROOT)
+print("SRC:", SRC_PATH)
+print("SRC EXISTE:", SRC_PATH.exists())
+print("PACOTE EXISTE:", (SRC_PATH / "cimt_experiment").exists())
+print("ARQUIVOS:", list((SRC_PATH / "cimt_experiment").glob("*.py"))
+      if (SRC_PATH / "cimt_experiment").exists() else "PASTA NÃO ENCONTRADA")
+print("PYTHON PATH:", sys.path[:5])
+
 from cimt_experiment.cad_inference import (
     CLASSIFICATION_THRESHOLD,
     INITIAL_CHECKPOINT,
