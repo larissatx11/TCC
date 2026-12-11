@@ -42,6 +42,7 @@ from cimt_experiment.cad_result import (
     present_result,
 )
 from cimt_experiment.config import load_config
+from cimt_experiment.cad_weights import DEFAULT_CHECKPOINT, download_default_checkpoint
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -51,12 +52,17 @@ LOGO_PEQUENA_PURPLE = APP_DIR / "logo" / "logo-pequena-roxo.png"
 LOGO_WHITE = APP_DIR / "logo" / "logo-branco.png"
 LOGGER = logging.getLogger(__name__)
 MODEL_UNAVAILABLE = "Não foi possível disponibilizar o modelo. Procure a equipe responsável."
-DEFAULT_CHECKPOINT = "resultados/modelos_frequencia/swin_t_full.pt"
 
 
 def _local_path(value: str) -> Path:
     path = Path(value).expanduser()
     return (ROOT / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+@st.cache_resource(show_spinner=False)
+def _remote_checkpoint() -> Path:
+    # Evita repetir a consulta e o hash a cada interação com o formulário.
+    return download_default_checkpoint()
 
 
 @st.cache_resource(show_spinner=False)
@@ -231,9 +237,18 @@ def _analysis() -> None:
     require_trained = os.environ.get("CIMT_CAD_REQUIRE_TRAINED", "1").strip() == "1"
     checkpoint_path = _local_path(checkpoint_value)
     if not checkpoint_path.is_file():
-        LOGGER.warning("Checkpoint não configurado ou ausente: %s", checkpoint_path)
-        st.error(MODEL_UNAVAILABLE)
-        return
+        if checkpoint_path != _local_path(DEFAULT_CHECKPOINT):
+            # Um caminho personalizado incorreto não deve trocar o modelo silenciosamente.
+            LOGGER.warning("Checkpoint personalizado ausente: %s", checkpoint_path)
+            st.error(MODEL_UNAVAILABLE)
+            return
+        try:
+            with st.spinner("Preparando o modelo para análise. Aguarde…"):
+                checkpoint_path = _remote_checkpoint()
+        except CADModelError:
+            LOGGER.exception("Falha ao disponibilizar o Swin-T publicado no Hugging Face")
+            st.error(MODEL_UNAVAILABLE)
+            return
 
     try:
         config = load_config(config_path)
