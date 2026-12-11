@@ -99,7 +99,7 @@ Python dele e instale apenas o extra `.[cad]`. Mantenha o arquivo
 ## Nova análise e PDF
 
 Envie um JPEG ou PNG bruto do OD e outro do OE do mesmo paciente,
-preencha idade e gênero e clique em **Realizar análise**. O limite é
+preencha nome, idade e gênero e clique em **Realizar análise**. O limite é
 de 12 MiB e 16 megapixels por olho.
 
 A idade deve ser não negativa. Os limites do treinamento não restringem
@@ -110,9 +110,13 @@ desempenho nessa faixa não foi verificado.
 O aplicativo mostra as duas imagens usadas na análise, a indicação de
 espessamento e a pontuação em porcentagem. A barra marca o ponto de corte
 de 50% (0,5), inclusive quando a pontuação fica exatamente nele. O PDF
-apresenta as mesmas informações e identifica o modelo.
-Ele é montado em memória. O CAD não salva uploads, resultados ou
-histórico.
+apresenta as imagens e o resultado em linguagem voltada à avaliação profissional,
+sem exibir o nome da arquitetura ou a estratégia de treinamento.
+O PDF identifica o paciente pelo nome, idade e gênero. O nome é utilizado
+apenas na identificação do relatório, nunca como entrada do modelo.
+Ele é montado em memória. O CAD não salva uploads, nomes, resultados ou
+histórico em disco ou banco de dados. O arquivo baixado contém dados pessoais
+e deve ser armazenado e compartilhado apenas por pessoas autorizadas.
 
 Por padrão, o CAD exige pesos treinados e verifica a compatibilidade do
 checkpoint antes de abrir o formulário. Não há substituição automática

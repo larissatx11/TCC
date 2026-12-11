@@ -100,9 +100,9 @@ def prepare_case(
         raise CADInputError("Selecione uma das categorias de gênero usadas no estudo.")
     if right_bytes and right_bytes == left_bytes:
         raise CADInputError("As duas imagens são idênticas. Confira se enviou uma para cada olho.")
-    right_source = _decode_image(right_bytes, "olho direito (OD)")
     left_source = _decode_image(left_bytes, "olho esquerdo (OE)")
-
+    right_source = _decode_image(right_bytes, "olho direito (OD)")
+    
     import torch
 
     from .dataset import build_transform
