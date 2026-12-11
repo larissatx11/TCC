@@ -44,6 +44,6 @@ services:
       - ./resultados:/workspace/resultados:ro
     environment:
       CIMT_CAD_CONFIG: "${CIMT_CAD_CONFIG:-config.yaml}"
-      CIMT_CAD_CHECKPOINT: "${CIMT_CAD_CHECKPOINT:-}"
+      CIMT_CAD_CHECKPOINT: "${CIMT_CAD_CHECKPOINT:-resultados/modelos_frequencia/swin_t_full.pt}"
       CIMT_CAD_DEVICE: cpu
-      CIMT_CAD_REQUIRE_TRAINED: "0"
+      CIMT_CAD_REQUIRE_TRAINED: "1"

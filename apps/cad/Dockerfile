@@ -20,7 +20,8 @@ COPY src ./src
 RUN python -m pip install ".[cad]"
 
 COPY config.yaml ./
-RUN python -m cimt_experiment.cad_checkpoint --verify
+# Os pesos treinados são fornecidos pelo volume resultados, somente para leitura.
+# Não gerar um modelo aleatório durante o build.
 COPY .streamlit/config.toml ./.streamlit/config.toml
 COPY apps/cad/app.py apps/cad/theme.css ./apps/cad/
 COPY apps/cad/logo/ ./apps/cad/logo/

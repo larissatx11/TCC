@@ -28,7 +28,6 @@ print("PYTHON PATH:", sys.path[:5])
 
 from cimt_experiment.cad_inference import (
     CLASSIFICATION_THRESHOLD,
-    INITIAL_CHECKPOINT,
     CADInputError,
     CADModelError,
     load_predictor,
@@ -52,6 +51,7 @@ LOGO_PEQUENA_PURPLE = APP_DIR / "logo" / "logo-pequena-roxo.png"
 LOGO_WHITE = APP_DIR / "logo" / "logo-branco.png"
 LOGGER = logging.getLogger(__name__)
 MODEL_UNAVAILABLE = "Não foi possível disponibilizar o modelo. Procure a equipe responsável."
+DEFAULT_CHECKPOINT = "resultados/modelos_frequencia/swin_t_full.pt"
 
 
 def _local_path(value: str) -> Path:
@@ -226,11 +226,11 @@ def _analysis() -> None:
     )
 
     config_path = _local_path(os.environ.get("CIMT_CAD_CONFIG", "config.yaml"))
-    checkpoint_value = os.environ.get("CIMT_CAD_CHECKPOINT", "").strip()
+    checkpoint_value = os.environ.get("CIMT_CAD_CHECKPOINT", "").strip() or DEFAULT_CHECKPOINT
     device_name = os.environ.get("CIMT_CAD_DEVICE", "cpu").strip()
-    require_trained = os.environ.get("CIMT_CAD_REQUIRE_TRAINED", "0").strip() == "1"
-    checkpoint_path = _local_path(checkpoint_value) if checkpoint_value else ROOT / INITIAL_CHECKPOINT
-    if (require_trained and not checkpoint_value) or not checkpoint_path.is_file():
+    require_trained = os.environ.get("CIMT_CAD_REQUIRE_TRAINED", "1").strip() == "1"
+    checkpoint_path = _local_path(checkpoint_value)
+    if not checkpoint_path.is_file():
         LOGGER.warning("Checkpoint não configurado ou ausente: %s", checkpoint_path)
         st.error(MODEL_UNAVAILABLE)
         return
@@ -257,7 +257,7 @@ def _analysis() -> None:
         try:
             prepared_model = current_model()
         except (CADModelError, FileNotFoundError) as error:
-            LOGGER.warning("Modelo indisponível: %s", error)
+            LOGGER.exception("Modelo indisponível (%s): %s", checkpoint_path, error)
             st.error(MODEL_UNAVAILABLE)
             return
 
@@ -304,7 +304,7 @@ def _analysis() -> None:
         st.error(str(error))
         return
     except (CADModelError, FileNotFoundError) as error:
-        LOGGER.warning("Modelo indisponível: %s", error)
+        LOGGER.exception("Modelo indisponível (%s): %s", checkpoint_path, error)
         st.error(MODEL_UNAVAILABLE)
         return
 
