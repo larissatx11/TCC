@@ -13,6 +13,7 @@ Pillow>=10,<13
 # bibliotecas de janelas gráficas, que não são usadas pelo JupyterLab.
 opencv-python-headless>=4.9,<5
 PyYAML>=6,<7
+reportlab>=4.2.0
 
 # Métricas e análise estatística
 scipy>=1.12,<2
