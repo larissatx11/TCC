@@ -27,10 +27,36 @@ não inicia nem recria o Jupyter.
 
 O modelo padrão é o **Swin-T com ajuste completo**, carregado de
 `resultados/modelos_frequencia/swin_t_full.pt`. Esse arquivo treinado já
-está disponível no projeto e precisa estar presente também na máquina
-que executar o CAD. O Compose monta `resultados/` somente para leitura;
+está disponível no projeto. Se não existir no servidor, o CAD baixa apenas
+esse peso do repositório público `larissatx/arteria-swin-t` no Hugging Face.
+O Compose monta `resultados/` somente para leitura;
 os pesos não são incluídos na imagem Docker. O build não gera nem testa
 um modelo aleatório. Não é necessário treinar ou baixar pesos novamente.
+
+## Pesos no Streamlit hospedado
+
+O download público não exige token nem Secrets. O repositório Git pode
+continuar ignorando `resultados/` e `*.pt`. Envie ao GitHub as alterações
+de `apps/cad/app.py` e `src/cimt_experiment/cad_weights.py` e reinicie o CAD.
+`huggingface-hub` já faz parte das dependências do projeto.
+
+O download usa o cache padrão do Hugging Face, fora da pasta de resultados,
+e reutiliza o arquivo enquanto esse cache existir. A primeira inicialização
+pode demorar; se o servidor perder o cache, o arquivo será baixado novamente.
+O modelo fica em memória pelo cache de recursos do Streamlit.
+
+A versão publicada foi fixada no commit
+`4e2c810f9b4875d14b00689ad86dc5b6170ecf20`, com SHA-256
+`3aad5adc89bb7ba49aff088a9576e7230d6ca13d9b22d453d713f4fa9edc48f2`.
+O hash é conferido antes de carregar o peso baixado. Atualizações futuras
+do modelo exigem atualizar essas constantes em `cad_weights.py`.
+O JSON de conclusão no Hub documenta esse hash; não é necessário baixá-lo
+em cada inicialização, pois o valor esperado já está fixado no código.
+
+Um `CIMT_CAD_CHECKPOINT` personalizado continua tendo prioridade. Se esse
+caminho estiver incorreto, o CAD informa o erro sem substituir o modelo.
+Para usar o download padrão, remova caminhos antigos dessa variável ou
+utilize `resultados/modelos_frequencia/swin_t_full.pt`.
 
 A variante GPU precisa do mesmo suporte NVIDIA do contêiner de treinamento
 e usa PyTorch com CUDA 12.8. Ela coloca na GPU o modelo e os tensores
