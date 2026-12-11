@@ -2,7 +2,7 @@
 
 Sistema de apoio à análise bilateral de retinografias desenvolvido no TCC.
 Funciona em CPU ou em uma GPU NVIDIA com CUDA. A execução local não exige
-o dataset completo nem o download de pesos. O sistema não substitui o exame
+o dataset completo. O sistema não substitui o exame
 diagnóstico e ainda não foi validado para uso clínico.
 
 ## Rodar com Docker Compose (recomendado neste projeto)
@@ -25,9 +25,12 @@ no terminal dessa execução. O serviço é opcional; `docker compose up`
 sem nome de serviço continua iniciando só o Jupyter. Iniciar o CAD sozinho
 não inicia nem recria o Jupyter.
 
-O build gera `apps/cad/weights/arteria_inicial.pt` dentro da imagem e
-verifica a inferência em CPU com um par simulado. Não usa dados de
-pacientes nem baixa pesos de modelos.
+O modelo padrão é o **Swin-T com ajuste completo**, carregado de
+`resultados/modelos_frequencia/swin_t_full.pt`. Esse arquivo treinado já
+está disponível no projeto e precisa estar presente também na máquina
+que executar o CAD. O Compose monta `resultados/` somente para leitura;
+os pesos não são incluídos na imagem Docker. O build não gera nem testa
+um modelo aleatório. Não é necessário treinar ou baixar pesos novamente.
 
 A variante GPU precisa do mesmo suporte NVIDIA do contêiner de treinamento
 e usa PyTorch com CUDA 12.8. Ela coloca na GPU o modelo e os tensores
@@ -44,15 +47,14 @@ Na raiz do repositório, com Python 3.11 ou 3.12:
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
 .\.venv\Scripts\python.exe -m pip install -e ".[cad]"
-.\.venv\Scripts\python.exe -m cimt_experiment.cad_checkpoint --verify
 .\.venv\Scripts\python.exe -m streamlit run apps/cad/app.py --server.address 127.0.0.1 --server.maxUploadSize 12
 ```
 
 Abra <http://127.0.0.1:8501>. Para encerrar, pressione `Ctrl+C`.
 Em Linux, use `.venv/bin/python` no lugar de `.\.venv\Scripts\python.exe`.
 Se já tiver um ambiente do projeto com PyTorch e Torchvision, use o
-Python dele e instale apenas o extra `.[cad]`. Se o checkpoint inicial
-já existir, pule o comando que o cria.
+Python dele e instale apenas o extra `.[cad]`. Mantenha o arquivo
+`resultados/modelos_frequencia/swin_t_full.pt` no projeto.
 
 ## Organização
 
@@ -61,7 +63,8 @@ já existir, pule o comando que o cria.
   estilo da interface. As logos e a fonte Inter são servidas localmente.
 - `src/cimt_experiment/cad_inference.py`: validação, preparo do caso,
   carregamento dos pesos e inferência sem dependência do Streamlit.
-- `src/cimt_experiment/cad_checkpoint.py`: criação do checkpoint inicial.
+- `src/cimt_experiment/cad_checkpoint.py`: utilitário legado para pesos
+  aleatórios; não é utilizado na execução padrão do CAD.
 - `src/cimt_experiment/cad_report.py`: exportação do relatório em PDF.
 - `config.yaml`: fonte do pré-processamento e da escala de normalização
   da idade usada no treino. Essas transformações são reaproveitadas do
@@ -85,10 +88,9 @@ apresenta as mesmas informações e identifica o modelo.
 Ele é montado em memória. O CAD não salva uploads, resultados ou
 histórico.
 
-O checkpoint inicial é da MobileNetV3-Small com pesos aleatórios fixos.
-A tela e o PDF identificam esses resultados como produzidos com pesos
-não treinados, sem validade clínica. A interface é a mesma quando você
-usa um checkpoint treinado.
+Por padrão, o CAD exige pesos treinados e verifica a compatibilidade do
+checkpoint antes de abrir o formulário. Não há substituição automática
+por pesos aleatórios se o Swin-T estiver ausente ou incompatível.
 
 ## Trocar pelos pesos finais
 
@@ -96,7 +98,7 @@ Aponte para um checkpoint confiável gerado por `train-final`. Os caminhos
 relativos são resolvidos a partir da raiz do repositório:
 
 ```powershell
-$env:CIMT_CAD_CHECKPOINT = "resultados/modelos/swin_t_full.pt"
+$env:CIMT_CAD_CHECKPOINT = "resultados/modelos_frequencia/swin_t_full.pt"
 docker compose up cad
 ```
 
@@ -111,20 +113,21 @@ em `resultados/` (pasta montada somente para leitura).
 O checkpoint é carregado em modo estrito. Um arquivo ausente ou
 incompatível gera erro, sem voltar silenciosamente aos pesos iniciais.
 O escore não é interpretado como probabilidade calibrada ou diagnóstico.
-Para voltar ao checkpoint inicial, encerre o Streamlit e remova a variável
-com `Remove-Item Env:CIMT_CAD_CHECKPOINT`.
+Remover a variável restaura o Swin-T completo padrão. Se houver um caminho
+antigo no `.env` ou no ambiente do terminal, atualize-o: ele prevalece
+sobre o padrão do Compose.
 
 ## Preparar uma implantação privada
 
 Use o perfil de implantação com um arquivo treinado do projeto:
 
 ```powershell
-$env:CIMT_CAD_CHECKPOINT = "resultados/modelos/swin_t_full.pt"
+$env:CIMT_CAD_CHECKPOINT = "resultados/modelos_frequencia/swin_t_full.pt"
 docker compose -f docker-compose.yaml -f docker-compose.cad-deploy.yaml up --build cad
 ```
 
 Para usar CUDA, inclua `-f docker-compose.cad-gpu.yaml` antes de `up`.
-A configuração exige um caminho explícito e não abre o formulário se o
+A configuração usa o Swin-T completo por padrão e não abre o formulário se o
 modelo estiver indisponível, incompatível ou marcado como não treinado.
 Os detalhes de erros de configuração ficam nos logs do serviço.
 

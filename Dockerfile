@@ -34,10 +34,15 @@ COPY src ./src
 # PIP_NO_CACHE_DIR impede que os wheels baixados permaneçam dentro da imagem.
 RUN python -m pip install --upgrade pip setuptools wheel \
     && python -m pip install \
-        torch==2.8.0 torchvision==0.23.0 \
+        --no-cache-dir \
+        --retries 10 \
+        --timeout 120 \
         --index-url https://download.pytorch.org/whl/cu128 \
-    && python -m pip install -r requirements.txt \
-    && python -m pip install --no-deps -e .
+        torch==2.8.0 torchvision==0.23.0 \
+    && python -m pip install \
+        --no-cache-dir \
+        -r requirements.txt \
+    && python -m pip install --no-cache-dir --no-deps -e .
 
 EXPOSE 8888
 

@@ -2,5 +2,5 @@
 services:
   cad:
     environment:
-      CIMT_CAD_CHECKPOINT: "${CIMT_CAD_CHECKPOINT:?Informe o caminho do modelo treinado}"
+      CIMT_CAD_CHECKPOINT: "${CIMT_CAD_CHECKPOINT:-resultados/modelos_frequencia/swin_t_full.pt}"
       CIMT_CAD_REQUIRE_TRAINED: "1"
