@@ -1,9 +1,10 @@
-"""Relatório PDF da análise bilateral, gerado em memória e sem identificadores."""
+"""Relatório PDF identificado, gerado em memória e sem persistência no servidor."""
 
 from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from PIL import Image
 
@@ -19,16 +20,20 @@ def build_analysis_pdf(
     score: float,
     weights_trained: bool,
     logo_path: Path,
+    patient_name: str | None = None,
+    patient_age: float | None = None,
+    patient_gender: str | None = None,
 ) -> bytes:
     """Exporta as imagens, a saída do modelo e a situação dos pesos."""
     from reportlab.lib.colors import HexColor
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfgen.canvas import Canvas
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph
 
     result = present_result(score)
     deep = "#38254F"
-    muted = "#625C70"
     ink = "#252334"
     border = "#E2DFE8"
     paper = BytesIO()
@@ -54,46 +59,67 @@ def build_analysis_pdf(
         pdf.roundRect(x, y, w, h, 9, stroke=int(stroke), fill=1)
 
     with Image.open(logo_path) as logo:
-        pdf.drawImage(ImageReader(logo), margin, height - 77, 40, 27,
+        pdf.drawImage(ImageReader(logo), margin, height - 77, 50, 37,
                       preserveAspectRatio=True, mask="auto")
     label("arteria", margin + 51, height - 60, 20, color=deep, bold=True)
-    label("Inteligência Vascular Retiniana", margin + 51, height - 75, 9.5, color=muted)
+    label("Inteligência Vascular Retiniana", margin + 51, height - 75, 9.5, color=deep)
     rule(height - 92)
 
-    label("Relatório de análise bilateral", margin, 710, 24, color=deep, bold=True)
-    label("Sistema de apoio à avaliação profissional", margin, 688, 11, color=muted)
+    pdf.setFillColor(HexColor(ink))
+    pdf.setFont("Helvetica-Bold", 21)
+    pdf.drawCentredString(width / 2, 718, "Relatório de análise bilateral")
+    pdf.setFont("Helvetica", 11)
+    pdf.drawCentredString(width / 2, 700, "Sistema de apoio à avaliação profissional")
     if not weights_trained:
-        card(margin, 640, 285, 26, "#FBF2E2")
         label("Modelo não treinado: não utilizar na avaliação de pacientes.",
-              margin + 10, 649, 9, color="#94600D", bold=True)
+              margin, 681, 9, bold=True)
 
-    label("Imagens usadas na análise", margin, 599, 15, color=deep, bold=True)
-    label("Retinografias após o preparo das imagens pelo sistema.", margin, 581, 10, color=muted)
+    label("Dados do paciente", margin, 654, 14, bold=True)
+    name = " ".join((patient_name or "Não informado").split())
+    if len(name) > 120:
+        raise ValueError("O nome do paciente deve ter até 120 caracteres.")
+    # Escapa marcação e quebra nomes longos sem invadir a linha seguinte.
+    name_paragraph = Paragraph(
+        f"Nome: {escape(name)}",
+        ParagraphStyle("patient", fontName="Helvetica", fontSize=10.5,
+                       leading=14, textColor=HexColor(ink)),
+    )
+    _, name_height = name_paragraph.wrap(content_width, 42)
+    name_bottom = 638 - name_height
+    name_paragraph.drawOn(pdf, margin, name_bottom)
+    demographics_y = name_bottom - 18
+    age_text = "Não informada" if patient_age is None else f"{patient_age:g} anos"
+    label(f"Idade: {age_text}", margin, demographics_y, 10.5)
+    label(f"Gênero: {patient_gender or 'Não informado'}", margin + 200, demographics_y, 10.5)
+
+    images_heading_y = demographics_y - 40
+    label("Imagens usadas na análise", margin, images_heading_y, 14, bold=True)
+    label("Retinografias após o preparo das imagens pelo sistema.", margin, images_heading_y - 17, 10)
     gap = 14
     frame_width = (content_width - gap) / 2
-    frame_y, frame_height = 340, 225
-    for index, (image, eye) in enumerate(((right, "Olho direito (OD)"), (left, "Olho esquerdo (OE)"))):
+    frame_y = 311
+    frame_height = images_heading_y - 33 - frame_y
+    for index, (image, eye) in enumerate(((left, "Olho esquerdo (OE)"), (right, "Olho direito (OD)"))):
         x = margin + index * (frame_width + gap)
         card(x, frame_y, frame_width, frame_height, "#171717")
         pdf.drawImage(
             ImageReader(image.convert("RGB")), x + 9, frame_y + 9,
             frame_width - 18, frame_height - 18, preserveAspectRatio=True, anchor="c",
         )
-        label(eye, x, 321, 11, color=deep, bold=True)
+        label(eye, x, 293, 11, bold=True)
 
-    card(margin, 142, content_width, 161, "#F7F7FA", stroke=True)
-    x = margin + 15
+    # Resultado sobre o fundo branco, sem cartão ou caixa colorida.
+    x = margin
     right_edge = width - x
-    label("Resultado da análise", x, 279, 14, color=deep, bold=True)
-    accent = ("#A33346" if result.meets_cutoff else "#176B52") if weights_trained else "#94600D"
-    label(result.classification, x, 257, 12, color=accent, bold=True)
-    label(result.percent, x, 226, 25, color=deep, bold=True)
-    score_label_x = x + pdf.stringWidth(result.percent, "Helvetica-Bold", 25) + 12
-    label(SCORE_LABEL, score_label_x, 230, 11, color=muted)
+    label("Resultado da análise", x, 251, 14, bold=True)
+    result_color = ("#A33346" if result.meets_cutoff else "#33A340") if weights_trained else ink
+    label(result.classification, x, 230, 12, color=result_color, bold=True)
+    label(SCORE_LABEL, x, 205, 10.5)
+    label(result.percent, x, 175, 25, bold=True)
 
-    bar_width, bar_y, bar_height = right_edge - x, 207, 6
+    bar_width, bar_y, bar_height = right_edge - x, 158, 6
     fill_width = bar_width * result.value / 100
-    pdf.setFillColor(HexColor("#EEE8F7"))
+    pdf.setFillColor(HexColor("#E2DFE8"))
     pdf.roundRect(x, bar_y, bar_width, bar_height, bar_height / 2, stroke=0, fill=1)
     if fill_width > 0:
         pdf.setFillColor(HexColor("#5B3D85"))
@@ -103,18 +129,16 @@ def build_analysis_pdf(
     pdf.setStrokeColor(HexColor(ink))
     pdf.setLineWidth(1)
     pdf.line(marker, bar_y - 3, marker, bar_y + bar_height + 3)
-    label("0%", x, 192, 9, color=muted)
-    pdf.drawCentredString(marker, 192, result.cutoff_label)
-    pdf.drawRightString(right_edge, 192, "100%")
-    label(result.relation, x, 175, 10, color=deep, bold=True)
-    label(f"Modelo: {model_tag}", x, 155, 9, color=muted)
-    if strategy is not None:
-        display_strategy = {"full": "completo", "partial": "parcial"}.get(strategy, strategy)
-        label(f"Ajuste do modelo: {display_strategy}", margin + 250, 155, 9, color=muted)
+    label("0%", x, 141, 9)
+    pdf.drawCentredString(marker, 141, result.cutoff_label)
+    pdf.drawRightString(right_edge, 141, "100%")
+    label(result.relation, x, 123, 10, bold=True)
 
-    rule(107)
-    label(PROFESSIONAL_NOTE, margin, 88, 10, color=deep, bold=True)
-    label(SCORE_NOTE, margin, 72, 9, color=muted)
+    rule(92)
+    label(PROFESSIONAL_NOTE, margin, 75, 10, color=deep, bold=True)
+    label(SCORE_NOTE, margin, 60, 9, color='#625B70')
+    label("Documento com dados pessoais. Compartilhe apenas com pessoas autorizadas.",
+          margin, 45, 8, color='#625B70')
     pdf.showPage()
     pdf.save()
     return paper.getvalue()

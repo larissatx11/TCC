@@ -112,7 +112,6 @@ def _about() -> None:
         _brand(LOGO_WHITE, variant="hero")
 
         with st.container(key="arteria_about_content"):
-            st.header("O projeto de TCC", anchor=False)
             st.markdown(
                 "O Arteria foi desenvolvido em um Trabalho de Conclusão de Curso (TCC) que "
                 "investiga se fotografias do fundo dos dois olhos ajudam a identificar pacientes "
@@ -279,6 +278,11 @@ def _analysis() -> None:
     with st.form("cad_form", border=False):
         with st.container(border=True, key="arteria_patient"):
             st.subheader("Dados do paciente", anchor=False)
+            patient_name = st.text_input(
+                "Nome do paciente", max_chars=120,
+                placeholder="Informe o nome",
+                help="Usado apenas no PDF. O nome não é enviado ao modelo nem salvo em histórico.",
+            )
             col_age, col_gender = st.columns(2)
             with col_age:
                 age = st.number_input(
@@ -296,15 +300,19 @@ def _analysis() -> None:
                 "Envie duas imagens brutas do mesmo paciente. "
                 "JPEG ou PNG, até 12 MB e 16 megapixels por imagem."
             )
-            col_right, col_left = st.columns(2)
-            with col_right:
-                right = st.file_uploader("Olho direito (OD)", type=["jpg", "jpeg", "png"], key="od")
+            col_left, col_right = st.columns(2)
             with col_left:
                 left = st.file_uploader("Olho esquerdo (OE)", type=["jpg", "jpeg", "png"], key="oe")
+            with col_right:
+                right = st.file_uploader("Olho direito (OD)", type=["jpg", "jpeg", "png"], key="od")
         submitted = st.form_submit_button("Realizar análise", type="primary", width="stretch")
-    st.caption("As imagens enviadas e os resultados não ficam salvos no sistema.")
+    st.caption("Os dados do paciente, as imagens e os resultados não ficam salvos em histórico. O PDF baixado contém informações pessoais.")
 
     if not submitted:
+        return
+    patient_name = " ".join(patient_name.split())
+    if not patient_name:
+        st.error("Informe o nome do paciente para identificar o relatório.")
         return
     if right is None or left is None:
         st.error("Envie uma imagem para cada olho antes de processar.")
@@ -325,7 +333,7 @@ def _analysis() -> None:
 
     with st.container(border=True, key="arteria_viewers"):
         st.subheader("Imagens usadas na análise", anchor=False)
-        col_right, col_left = st.columns(2)
+        col_left, col_right = st.columns(2)
         with col_right:
             st.image(case.right_preview, caption="Olho direito (OD)", width="stretch")
         with col_left:
@@ -351,6 +359,9 @@ def _analysis() -> None:
             score=score,
             weights_trained=predictor.weights_trained,
             logo_path=LOGO_PURPLE,
+            patient_name=patient_name,
+            patient_age=age,
+            patient_gender=gender,
         )
         st.download_button(
             "Baixar relatório em PDF",
