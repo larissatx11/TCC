@@ -32,8 +32,9 @@ class CADModelError(RuntimeError):
 
 def cimt_class_label(score: float) -> str:
     if not 0 <= score <= 1:
-        raise ValueError("O escore deve estar entre 0 e 1.")
-    return "CIMT espessada" if score >= CLASSIFICATION_THRESHOLD else "CIMT não espessada"
+        raise ValueError("The score must be between 0 and 1.")
+    # PT: CIMT espessada / CIMT não espessada.
+    return "Thickened CIMT" if score >= CLASSIFICATION_THRESHOLD else "Non-thickened CIMT"
 
 
 def _resolve_device(device_name: str) -> torch.device:
@@ -68,19 +69,19 @@ class PreparedCase:
 
 def _decode_image(data: bytes, eye: str) -> Image.Image:
     if not data:
-        raise CADInputError(f"Envie uma imagem para o {eye}.")
+        raise CADInputError(f"Upload an image for the {eye}.")
     if len(data) > MAX_IMAGE_BYTES:
-        raise CADInputError(f"A imagem do {eye} excede o limite de 12 MB.")
+        raise CADInputError(f"The {eye} image exceeds the 12 MB limit.")
     try:
         with Image.open(BytesIO(data), formats=("JPEG", "PNG")) as source:
             if source.width * source.height > MAX_IMAGE_PIXELS:
-                raise CADInputError(f"A imagem do {eye} excede 16 megapixels.")
+                raise CADInputError(f"The {eye} image exceeds 16 megapixels.")
             if getattr(source, "n_frames", 1) != 1:
-                raise CADInputError(f"A imagem do {eye} deve ter apenas um quadro.")
+                raise CADInputError(f"The {eye} image must contain a single frame.")
             return source.convert("RGB")
     except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise CADInputError(
-            f"Não foi possível ler a imagem do {eye}. Envie um JPEG ou PNG válido."
+            f"Could not read the {eye} image. Upload a valid JPEG or PNG."
         ) from exc
 
 
@@ -95,13 +96,14 @@ def prepare_case(
     age_min = int(config["data"]["age_min"])
     age_max = int(config["data"]["age_max"])
     if age is None or not math.isfinite(age) or age < 0:
-        raise CADInputError("Informe uma idade válida, igual ou maior que zero.")
+        raise CADInputError("Enter a valid age greater than or equal to zero.")
     if gender not in (0, 1):
-        raise CADInputError("Selecione uma das categorias de gênero usadas no estudo.")
+        raise CADInputError("Select one of the sex categories used in the study.")
     if right_bytes and right_bytes == left_bytes:
-        raise CADInputError("As duas imagens são idênticas. Confira se enviou uma para cada olho.")
-    left_source = _decode_image(left_bytes, "olho esquerdo (OE)")
-    right_source = _decode_image(right_bytes, "olho direito (OD)")
+        raise CADInputError("The two images are identical. Check that you uploaded one for each eye.")
+    # PT: olho esquerdo (OE); olho direito (OD).
+    left_source = _decode_image(left_bytes, "left eye (OS)")
+    right_source = _decode_image(right_bytes, "right eye (OD)")
     
     import torch
 

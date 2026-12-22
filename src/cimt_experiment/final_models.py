@@ -18,8 +18,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .config import load_config, resolve_path
-
 HP = ("learning_rate", "batch_size", "weight_decay")
 
 
@@ -99,6 +97,8 @@ def select_candidates(rows, config, tag, strategy, fold_rows):
 
 
 def build_plan(config, run_dirs=None, models=None, strategies=("full", "partial")):
+    from .config import load_config, resolve_path
+
     root = Path(config["_root"])
     directories = [Path(p).resolve() for p in run_dirs] if run_dirs else sorted(
         p.parent for p in resolve_path(config, "results").glob("*/*/trials.csv")
@@ -144,6 +144,7 @@ def build_plan(config, run_dirs=None, models=None, strategies=("full", "partial"
 
 def worker(entry, output, device):
     # Importação tardia: o planejamento funciona sem PyTorch e sem GPU.
+    from .config import resolve_path
     from .data import load_records
     from .training import train_final_model, validate_training_setup
 
@@ -157,47 +158,85 @@ def worker(entry, output, device):
                       provenance={k: v for k, v in entry.items() if k != "config"})
 
 
-def completed_checkpoints(directory):
+def completed_checkpoints(directory, configurations=None, *, allow_empty=False):
     """Mapa aceito pelo benchmark; inclui apenas checkpoints concluídos e íntegros."""
     directory = Path(directory)
     checkpoints = {}
+    requested = None if configurations is None else set(configurations)
+    names = None if requested is None else {f"{tag}_{strategy}" for tag, strategy in requested}
     for receipt in sorted(directory.glob("*.completed.json")):
         key = receipt.name.removesuffix(".completed.json")
+        if names is not None and key not in names:
+            continue
         entry = json.loads((directory / f"{key}.selection.json").read_text(encoding="utf-8"))
         done = json.loads(receipt.read_text(encoding="utf-8"))
         path = directory / entry["checkpoint"]
+        if key != f"{entry['model_tag']}_{entry['strategy']}" or path.name != f"{key}.pt" or path.parent != directory:
+            raise ValueError(f"Identificação incompatível: {receipt}")
         if done["selection_id"] != entry["selection_id"] or digest(path) != done["sha256"]:
             raise ValueError(f"Checkpoint inconsistente: {path}")
         checkpoints[(entry["model_tag"], entry["strategy"])] = path
-    if not checkpoints:
+    if not checkpoints and not allow_empty:
         raise FileNotFoundError(f"Nenhum checkpoint final concluído em {directory}.")
     return checkpoints
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="config.yaml")
-    parser.add_argument("--results", help="Pasta de resultados copiados da máquina de treino")
-    parser.add_argument("--runs", nargs="+", help="Pastas contendo config.yaml, trials.csv e fold_metrics.csv")
-    parser.add_argument("--models", nargs="+")
-    parser.add_argument("--strategies", nargs="+", choices=["full", "partial"], default=["full", "partial"])
-    parser.add_argument("--output", default="resultados/modelos_frequencia")
-    parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--worker", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    config = load_config(args.config)
-    output = Path(args.output)
-    if not output.is_absolute():
-        output = Path(config["_root"]) / output
+def ensure_final_checkpoints(config, output, run_directories, *, device="cuda:0"):
+    """Gera só os pesos ausentes, usando as execuções escolhidas no notebook.
+
+    Não pesquisa outras execuções (inclusive tentativas interrompidas) nem refaz
+    a busca em grade. Pesos existentes só são reutilizados após validação.
+    Arquivos parcialmente copiados/corrompidos não são sobrescritos.
+    """
+    output = Path(output).resolve()
+    requested = set(run_directories)
+    if not requested:
+        raise ValueError("Selecione ao menos uma configuração com resultados completos.")
+    for tag, strategy in requested:
+        if strategy not in ("full", "partial") or Path(tag).name != tag:
+            raise ValueError(f"Configuração inválida: {tag}/{strategy}")
+        paths = [output / f"{tag}_{strategy}{suffix}" for suffix in
+                 (".pt", ".json", ".selection.json", ".completed.json")]
+        # Um plano sem pesos pode ser retomado; artefatos de treino incompletos
+        # exigem revisão, pois podem ser a única cópia de pesos já treinados.
+        if any(p.exists() for p in (paths[0], paths[1], paths[3])) and not all(p.is_file() for p in paths):
+            raise FileExistsError(
+                f"Artefatos incompletos de {tag}_{strategy}. Nenhum peso será sobrescrito. "
+                "Confira a cópia dos arquivos ou escolha outra pasta de saída."
+            )
+    existing = completed_checkpoints(output, requested, allow_empty=True)
+    for (tag, strategy), path in existing.items():
+        meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        entry = json.loads(path.with_suffix(".selection.json").read_text(encoding="utf-8"))
+        if (not meta.get("weights_trained") or meta.get("strategy") != strategy
+                or meta.get("model_settings", {}).get("tag") != tag
+                or meta.get("selection_provenance", {}).get("selection_id") != entry["selection_id"]):
+            raise ValueError(f"Metadados incompatíveis: {path}")
+        with (Path(run_directories[(tag, strategy)]) / "fold_metrics.csv").open(
+            encoding="utf-8-sig", newline=""
+        ) as stream:
+            run_ids = {r["run_id"] for r in csv.DictReader(stream)
+                       if r["model_tag"] == tag and r["strategy"] == strategy}
+        if run_ids != {entry["source_run_id"]}:
+            raise ValueError(f"{tag}/{strategy}: pesos e resultados selecionados têm origens diferentes.")
+    print(f"{len(existing)} checkpoints íntegros preservados; {len(requested - existing.keys())} ausentes.", flush=True)
+    plan = {}
+    # Valida a grade completa de todos os ausentes ANTES de iniciar o treino.
+    for tag, strategy in sorted(requested - existing.keys()):
+        plan.update(build_plan(config, [run_directories[(tag, strategy)]], [tag], [strategy]))
+    if plan:
+        print("Será feito holdout para épocas e retreino final, não uma nova validação cruzada.", flush=True)
+        execute_plan(plan, output, config["_config_path"], device, execute=True)
+    result = completed_checkpoints(output, requested)
+    if set(result) != requested:
+        raise RuntimeError("Geração incompleta dos pesos finais; consulte os logs de treinamento.")
+    return result
+
+
+def execute_plan(plan, output, config_path, device, *, execute=False):
+    """Executa um plano validado; compartilhado entre CLI e notebook."""
+    output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    if args.worker:
-        entry = json.loads(Path(args.worker).read_text(encoding="utf-8"))
-        worker(entry, output / entry["checkpoint"], args.device)
-        return
-    if args.results:
-        config["paths"]["results"] = args.results
-    plan = build_plan(config, args.runs, args.models, args.strategies)
     lock = output / ".final_models.lock"
     # Não deixa dois launchers escreverem os mesmos pesos ao mesmo tempo.
     with lock.open("x", encoding="utf-8") as stream:
@@ -225,7 +264,7 @@ def main():
             tie = " | empate de frequência resolvido pela validação" if entry["frequency_tie"] else ""
             print(f"{key}: {entry['hyperparameters']} | escolhida em {entry['selection_count']}/{entry['selection_folds']} folds"
                   f" | AUC val. média={entry['ranking'][0]['mean_validation_auc']:.4f}{tie}", flush=True)
-        if not args.execute:
+        if not execute:
             print(f"Plano salvo em {output}. Confira os .selection.json e use --execute para treinar.")
             return
         for key, entry in plan.items():
@@ -241,11 +280,16 @@ def main():
             env = os.environ.copy()
             env.setdefault("OMP_NUM_THREADS", "4")
             env["PYTHONFAULTHANDLER"] = "1"
+            if entry["model_tag"] == "retfound":
+                env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [
+                str(Path(entry["project_root"]) / "src"), env.get("PYTHONPATH", "")]))
             print(f"\nTreinando {key} em processo independente...", flush=True)
             with (output / f"{key}.log").open("a", encoding="utf-8") as log:
                 process = subprocess.Popen(
-                    [sys.executable, "-u", "-m", "cimt_experiment.final_models", "--config", str(Path(args.config).resolve()),
-                     "--worker", str(output / f"{key}.selection.json"), "--output", str(output), "--device", args.device],
+                    [sys.executable, "-u", "-m", "cimt_experiment.final_models", "--config", str(Path(config_path).resolve()),
+                     "--worker", str(output / f"{key}.selection.json"), "--output", str(output), "--device", device],
+                    cwd=entry["project_root"],
                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                     start_new_session=(os.name != "nt"),
                 )
@@ -273,6 +317,34 @@ def main():
             write_json(receipt, {"selection_id": entry["selection_id"], "sha256": digest(path)})
     finally:
         lock.unlink()
+
+
+def main():
+    from .config import load_config
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="config.yaml")
+    parser.add_argument("--results", help="Pasta de resultados copiados da máquina de treino")
+    parser.add_argument("--runs", nargs="+", help="Pastas contendo config.yaml, trials.csv e fold_metrics.csv")
+    parser.add_argument("--models", nargs="+")
+    parser.add_argument("--strategies", nargs="+", choices=["full", "partial"], default=["full", "partial"])
+    parser.add_argument("--output", default="resultados/modelos_frequencia")
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--worker", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    config = load_config(args.config)
+    output = Path(args.output)
+    if not output.is_absolute():
+        output = Path(config["_root"]) / output
+    if args.worker:
+        entry = json.loads(Path(args.worker).read_text(encoding="utf-8"))
+        worker(entry, output / entry["checkpoint"], args.device)
+        return
+    if args.results:
+        config["paths"]["results"] = args.results
+    plan = build_plan(config, args.runs, args.models, args.strategies)
+    execute_plan(plan, output, args.config, args.device, execute=args.execute)
 
 
 if __name__ == "__main__":

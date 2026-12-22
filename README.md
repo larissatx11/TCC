@@ -45,7 +45,16 @@ Após um encerramento forçado, só remova `.final_models.lock` quando tiver
 confirmado que nenhum launcher ou treinamento dessa rotina permanece ativo.
 Não rode essa rotina junto com outro treinamento na mesma GPU.
 
-No notebook de resultados, carregue os pesos concluídos para o benchmark:
+Na seção 6 de `notebooks/04_resultados.ipynb`, a célula do catálogo verifica
+os pesos existentes e **gera automaticamente apenas os ausentes** antes do
+benchmark. Usa as pastas das execuções concluídas selecionadas na seção 2,
+evitando tentativas antigas interrompidas. `DISPOSITIVO_TREINO_FINAL` define
+a GPU do retreino (padrão `cuda:0`). Essa etapa exige os dados processados,
+pode demorar e não deve rodar junto com outro treino. Os logs ficam na pasta
+de pesos. Reexecutar preserva os checkpoints concluídos; arquivos incompletos
+ou inconsistentes exigem revisão e nunca são sobrescritos automaticamente.
+
+Para apenas carregar os pesos já concluídos, sem iniciar treinamento:
 
 ```python
 from cimt_experiment.final_models import completed_checkpoints
